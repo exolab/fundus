@@ -5,6 +5,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+node -e 'const [a,b]=process.versions.node.split(".").map(Number); process.exit(a>22||(a===22&&b>=13)?0:1)' \
+  || { echo "Node.js 22.13 or newer is required (found $(node --version)); e.g. brew install node" >&2; exit 1; }
+
 uv sync --frozen
 uv run python scripts/fetch_models.py
 uv run python scripts/make_icon.py

@@ -1,4 +1,4 @@
-# Build dist\Fundus-Setup-<version>.exe on Windows (needs uv, Node.js 20 and Inno Setup 6).
+# Build dist\Fundus-Setup-<version>.exe on Windows (needs uv, Node.js 22.13+ and Inno Setup 6).
 $ErrorActionPreference = "Stop"
 Set-Location (Join-Path $PSScriptRoot "..")
 
@@ -6,6 +6,9 @@ function Run([string]$exe, [string[]]$arguments) {
     & $exe @arguments
     if ($LASTEXITCODE -ne 0) { throw "$exe $($arguments -join ' ') failed with exit code $LASTEXITCODE" }
 }
+
+$nodeVersion = [version]((node --version).TrimStart("v"))
+if ($nodeVersion -lt [version]"22.13") { throw "Node.js 22.13 or newer is required (found $nodeVersion)" }
 
 Run uv @("sync", "--frozen")
 Run uv @("run", "python", "scripts/fetch_models.py")
