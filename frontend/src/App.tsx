@@ -14,6 +14,7 @@ import { askErrorCode } from "./lib/errors";
 import { plural, resolveLanguage } from "./lib/i18n";
 import { readSSE } from "./lib/sse";
 import { initToken } from "./lib/token";
+import { summarizeUpload } from "./lib/upload";
 import type { AppStatus, AskErrorCode, Doc, Hit, Settings, Source, Turn } from "./lib/types";
 
 export default function App() {
@@ -137,10 +138,7 @@ function Workspace({
       );
       try {
         const { results } = await api.upload(files);
-        for (const r of results) {
-          if (r.duplicate) notify(t("upload.duplicate", { name: r.filename }), "info");
-          else if (r.error === "unsupported") notify(t("upload.unsupported", { name: r.filename }), "warn");
-        }
+        for (const n of summarizeUpload(results, t)) notify(n.text, n.tone);
       } catch (e) {
         if (!(e instanceof ApiError && e.status === 401)) notify(t("upload.failed"), "error");
       } finally {

@@ -7,7 +7,7 @@ import { Icon } from "./Icon";
 import { KindBadge } from "./KindBadge";
 
 export const ACCEPT =
-  ".pdf,.docx,.xlsx,.xlsm,.pptx,.txt,.md,.csv,.png,.jpg,.jpeg,.tif,.tiff,.bmp,.webp,.heic";
+  ".pdf,.docx,.xlsx,.xlsm,.pptx,.txt,.md,.csv,.png,.jpg,.jpeg,.tif,.tiff,.bmp,.webp,.heic,.zip";
 
 interface Props {
   docs: Doc[] | null;
@@ -25,10 +25,20 @@ export function Sidebar({ docs, onAdd, onRemove }: Props) {
         <span className="brand-name">Fundus</span>
         <span className="brand-tag">{t("app.tagline")}</span>
       </div>
-      <button type="button" className="btn btn-primary btn-add" onClick={() => input.current?.click()}>
-        <Icon name="plus" />
-        {t("sidebar.add")}
-      </button>
+      <div className="add">
+        <button
+          type="button"
+          className="btn btn-primary btn-add"
+          onClick={() => input.current?.click()}
+          aria-describedby="add-hint"
+        >
+          <Icon name="plus" />
+          {t("sidebar.add")}
+        </button>
+        <p id="add-hint" className="add-hint">
+          {t("sidebar.add.hint")}
+        </p>
+      </div>
       <input
         ref={input}
         type="file"

@@ -39,11 +39,15 @@ export interface AppStatus {
   busy: boolean;
 }
 
+export type UploadError = "unsupported" | "encrypted" | "unreadable" | "too_large" | "empty_archive";
+
 export interface UploadResult {
   filename: string;
+  /** Set for files that came out of a zip: "Manuals.zip", nested "Manuals.zip › Old.zip". */
+  archive?: string;
   document?: Doc;
   duplicate?: boolean;
-  error?: "unsupported";
+  error?: UploadError;
 }
 
 export interface Settings {
