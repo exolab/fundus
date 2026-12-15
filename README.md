@@ -8,9 +8,9 @@ search them, and, with your own Claude or ChatGPT key, ask questions about them.
   RTF, Excel (.xlsx/.xls), PowerPoint, web pages, e-books (.epub), e-mails (.eml with
   their attachments), text/CSV/JSON/XML and photos incl. iPhone HEIC — plus zips of
   all of these. Folders and zips keep their structure in *My documents*.
-- Everything is read, indexed and searched **on the computer**. Nothing leaves it unless
-  the AI is used; then only the question and the matching passages (or, if chosen, the
-  pictures to describe) go to the provider.
+- **Your documents stay on your computer.** Reading, indexing and searching work offline.
+  Data goes to an AI provider only when you use the chat or the optional picture
+  descriptions — see [Privacy](#privacy-what-leaves-your-computer).
 - **Conversations** are saved and searchable by meaning; answers can be saved as **PDF**
   with their sources.
 - **Costs are visible**: each answer shows what it cost, Settings shows the month and
@@ -19,6 +19,27 @@ search them, and, with your own Claude or ChatGPT key, ask questions about them.
   after each upload (default), or always; the estimate is shown before anything is sent.
   They use a small model by default (Claude Haiku 5.5 or GPT-5 mini, about 0.04 cents per
   picture with Haiku); a stronger one can be chosen in Settings.
+
+## Privacy: what leaves your computer
+
+Adding, reading, indexing and searching documents happens **entirely on your computer** and
+works offline. Your documents, Fundus's copies of them, the search index, saved conversations
+and settings stay in the local data folder. Fundus has no account, no telemetry and no
+analytics. The only connections it ever makes go to the AI provider you chose in Settings
+(Anthropic or OpenAI), and only when you use an AI feature:
+
+| When you … | … this is sent to the AI provider |
+|---|---|
+| add or search documents | **nothing** |
+| ask a question in the **chat** | the question, the earlier messages of that conversation, and the matching passages from your documents (12, or 30 with *thorough*) with their file names and page numbers — never whole documents |
+| have **pictures described** — optional: off, ask after each upload (default), or always | each picture — a photo, a PDF page with a figure, or an image from a Word/PowerPoint file — with its file name and page |
+| save an **API key** in Settings | the key, to check it and list the available models |
+
+Without an API key, nothing ever leaves your computer. What the provider does with data sent
+under your key is governed by your agreement with that provider.
+
+(The Windows *installer* downloads Microsoft's WebView2 runtime if Windows lacks it; Fundus
+itself does not.)
 
 ## Status
 
