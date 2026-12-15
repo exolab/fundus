@@ -314,6 +314,26 @@ def selftest(data_dir: Path) -> dict[str, str]:
             raise ValueError("pdfium could not create a page")
         document.close()
 
+    def export():
+        from .export import conversation_pdf
+
+        conversation = {
+            "title": "Selbsttest",
+            "updated_at": "2026-01-01T00:00:00+00:00",
+            "messages": [
+                {"role": "user", "content": "Größe?"},
+                {
+                    "role": "assistant",
+                    "content": "1. **205/55** [1]",
+                    "sources": [{"n": 1, "filename": "a.pdf"}],
+                },
+            ],
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            path = conversation_pdf(conversation, None, Path(tmp), language="de")
+            if not path.read_bytes().startswith(b"%PDF"):
+                raise ValueError("not a PDF")
+
     def credential_store():
         import keyring
 
@@ -331,6 +351,7 @@ def selftest(data_dir: Path) -> dict[str, str]:
         ("embeddings", embeddings),
         ("ocr", ocr),
         ("pdf", pdf),
+        ("export", export),
         ("keyring", credential_store),
     ):
         check(name, fn)

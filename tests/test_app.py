@@ -105,7 +105,9 @@ def test_selftest_checks_every_bundled_component(tmp_path, memory_keyring, monke
 
     results = desktop.selftest(tmp_path / "data")
 
-    assert results == {name: "ok" for name in ("ui", "database", "embeddings", "ocr", "pdf", "keyring")}
+    assert results == {
+        name: "ok" for name in ("ui", "database", "embeddings", "ocr", "pdf", "export", "keyring")
+    }
     assert memory_keyring == {}
 
 
