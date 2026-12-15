@@ -39,7 +39,8 @@ def mark_from_internet(path: Path, platform: str = sys.platform, run=subprocess.
     Protected View and macOS Gatekeeper treats it as downloaded. Failures never block opening."""
     try:
         if platform == "win32":
-            with open(f"{path}:Zone.Identifier", "w", encoding="ascii") as stream:
+            # newline="" keeps the CRLFs as written; text mode on Windows would turn them into CR CR LF.
+            with open(f"{path}:Zone.Identifier", "w", encoding="ascii", newline="") as stream:
                 stream.write("[ZoneTransfer]\r\nZoneId=3\r\n")
         elif platform == "darwin":
             run(["xattr", "-w", "com.apple.quarantine", f"0081;{int(time.time()):x};Fundus;", str(path)],

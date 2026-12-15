@@ -136,7 +136,15 @@ def python_license_texts(names: list[str]) -> list[tuple[str, str]]:
 
 
 def python_runtime_license() -> tuple[str, str]:
-    path = Path(sysconfig.get_paths()["stdlib"]) / "LICENSE.txt"
+    # macOS/Linux builds keep it next to the standard library, Windows builds in the install root.
+    candidates = [
+        Path(sysconfig.get_paths()["stdlib"]) / "LICENSE.txt",
+        Path(sys.base_prefix) / "LICENSE.txt",
+        Path(sys.base_prefix) / "LICENSE",
+    ]
+    path = next((c for c in candidates if c.is_file()), None)
+    if path is None:
+        raise SystemExit(f"Python's LICENSE file not found in {[str(c) for c in candidates]}")
     return f"Python {platform.python_version()}", path.read_text(encoding="utf-8", errors="replace")
 
 
