@@ -256,6 +256,13 @@ def create_app(
             return JSONResponse({"error": "not found"}, status_code=404)
         return library.get_document(doc_id).public()
 
+    @app.post("/api/documents/{doc_id}/retry")
+    def retry(doc_id: int):
+        doc = ingestor.retry(doc_id)
+        if doc is None:
+            return JSONResponse({"error": "not found"}, status_code=404)
+        return doc.public()
+
     @app.post("/api/folders/move")
     def move_folder(move: FolderMove):
         source, target = clean_folder(move.path), clean_folder(move.to)

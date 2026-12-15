@@ -30,7 +30,7 @@ const doc = (over: Partial<Doc>): Doc => ({
   pictures_status: "none",
   pictures_done: 0,
   pictures_error: null,
-  pictures_cost_usd: null,
+  pictures_cost_usd: null, error_detail: null,
   folder: "",
   ...over,
 });

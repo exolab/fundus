@@ -156,7 +156,7 @@ def test_a_document_that_keeps_crashing_the_app_is_given_up(ingestor, library, m
         library.requeue_interrupted()
 
     gave_up = library.get_document(doc.id)
-    assert (gave_up.status, gave_up.error) == ("error", "unreadable")
+    assert (gave_up.status, gave_up.error) == ("error", "internal")
 
 
 def test_a_single_interruption_is_retried(ingestor, library, make_pdf):
@@ -166,3 +166,92 @@ def test_a_single_interruption_is_retried(ingestor, library, make_pdf):
     library.requeue_interrupted()
 
     assert library.get_document(doc.id).status == "queued"
+
+
+# -- false "damaged" verdicts (bug report after 0.2.0) ------------------------------------------
+
+
+class ScriptedOcr:
+    """OCR whose behaviour per call is scripted: text to return, or an exception to raise."""
+
+    def __init__(self, *steps):
+        self.steps, self.calls = list(steps), 0
+
+    def read(self, image):
+        self.calls += 1
+        step = self.steps.pop(0) if self.steps else "Seite mit Text"
+        if callable(step):
+            return step()
+        if isinstance(step, Exception):
+            raise step
+        return step
+
+
+def scanned_bytes(make_scanned_pdf, pages=2):
+    from PIL import Image
+
+    images = [Image.new("RGB", (600, 400), "white") for _ in range(pages)]
+    path = make_scanned_pdf(["x"])
+    images[0].save(path, "PDF", save_all=True, append_images=images[1:])
+    return path.read_bytes()
+
+
+def test_closing_the_app_while_reading_is_not_an_error(ingestor, library, make_scanned_pdf):
+    ingestor.ocr = ScriptedOcr(lambda: (ingestor._stop.set(), "Seite eins")[1])
+    doc, _ = ingestor.submit(scanned_bytes(make_scanned_pdf), "Ulmia.pdf")
+
+    ingestor.process_next()
+
+    again = library.get_document(doc.id)
+    assert (again.status, again.error) == ("queued", None)
+    assert library._db().execute("select attempts from documents").fetchone()[0] == 0
+
+
+def test_shutdown_releases_documents_in_progress(library, ingestor, make_pdf):
+    doc, _ = ingestor.submit(make_pdf(["Text genug für eine Seite."]).read_bytes(), "a.pdf")
+    for _ in range(3):  # closing the app again and again while a long manual is being read
+        library.start_processing(doc.id)
+        library.release_interrupted()
+
+    again = library.get_document(doc.id)
+    assert (again.status, again.error) == ("queued", None)
+
+
+def test_one_failed_ocr_page_is_retried_and_does_not_fail_the_document(ingestor, library, make_scanned_pdf):
+    crash = RuntimeError("[ONNXRuntimeError] : 6 : RUNTIME_EXCEPTION : GetElementType is not implemented")
+    ingestor.ocr = ScriptedOcr("Seite eins", crash, "Seite zwei")
+    doc, _ = ingestor.submit(scanned_bytes(make_scanned_pdf), "Ulmia.pdf")
+
+    ingestor.process_next()
+
+    ready = library.get_document(doc.id)
+    assert (ready.status, ready.pages) == ("ready", 2)
+    assert ready.chunks == 2
+
+
+def test_ocr_that_never_works_is_our_problem_not_a_damaged_file(ingestor, library, make_scanned_pdf):
+    ingestor.ocr = ScriptedOcr(*[RuntimeError("engine")] * 20)
+    doc, _ = ingestor.submit(scanned_bytes(make_scanned_pdf), "Ulmia.pdf")
+
+    ingestor.process_next()
+
+    assert library.get_document(doc.id).error == "internal"
+
+
+def test_adding_a_failed_file_again_retries_it(ingestor, library, make_pdf):
+    data = make_pdf(["Text genug für eine Seite."]).read_bytes()
+    doc, _ = ingestor.submit(data, "a.pdf")
+    library.set_status(doc.id, "error", error="internal")
+
+    again, duplicate = ingestor.submit(data, "a.pdf")
+
+    assert (again.id, again.status, duplicate) == (doc.id, "queued", False)
+
+
+def test_a_link_saved_as_pdf_is_explained(ingestor, library):
+    doc, _ = ingestor.submit(b"https://shop.example/manuals/router_lift.pdf", "router_lift.pdf")
+
+    ingestor.process_next()
+
+    failed = library.get_document(doc.id)
+    assert (failed.error, failed.error_detail) == ("link", "https://shop.example/manuals/router_lift.pdf")

@@ -10,7 +10,7 @@ from pathlib import Path
 
 from .chunk import Chunk, chunk_sections
 from .embed import Embedder
-from .extract import ExtractionError, Ocr, detect_kind, extract
+from .extract import EngineError, ExtractionError, Ocr, detect_kind, extract
 from .library import Document, Library
 
 log = logging.getLogger(__name__)
@@ -22,10 +22,10 @@ def clean_name(name: str) -> str:
     return cleaned or "Dokument"
 
 
-EXTRACT_SHARE = 0.6
+EXTRACT_SHARE = 0.6  # progress bar: extraction fills the first 60 %, embedding the rest
 # Even with "always", a document with more pictures than this waits for the user's go-ahead,
 # so one dropped zip of picture-heavy manuals cannot run up a bill unnoticed.
-ALWAYS_MAX_PICTURES = 50  # progress bar: extraction fills the first 60 %, embedding the rest
+ALWAYS_MAX_PICTURES = 50
 EMBED_STEP = 16
 
 
@@ -35,6 +35,32 @@ class UnsupportedFile(Exception):
 
 class DocumentGone(Exception):
     pass
+
+
+class Interrupted(EngineError):
+    """The app is closing; the document is read again on the next start."""
+
+
+class RetryingOcr:
+    """One failed recognition gets a second try with a fresh engine; failing twice is an EngineError."""
+
+    def __init__(self, ocr: Ocr, check_stop: Callable[[], None]):
+        self.ocr = ocr
+        self.check_stop = check_stop
+
+    def read(self, image) -> str:
+        self.check_stop()
+        try:
+            return self.ocr.read(image)
+        except Exception:
+            self.check_stop()
+            log.warning("text recognition failed, trying again", exc_info=True)
+        if hasattr(self.ocr, "reset"):
+            self.ocr.reset()
+        try:
+            return self.ocr.read(image)
+        except Exception as exc:
+            raise EngineError(f"text recognition failed twice: {exc}") from exc
 
 
 class Ingestor:
@@ -66,13 +92,21 @@ class Ingestor:
         sha256 = hashlib.sha256(data).hexdigest()
         with self._submit_lock:
             existing = self.library.find_by_sha(sha256)
-            if existing is not None:
+            if existing is not None and existing.status != "error":
                 return existing, True
+            if existing is not None:  # adding a failed file again means: try again
+                self.path_of(existing).write_bytes(data)
+                return self.retry(existing.id), False
             stored_name = f"{sha256}{Path(filename).suffix.lower()}"
             (self.files_dir / stored_name).write_bytes(data)
             doc = self.library.add_document(Path(filename).name, kind, sha256, len(data), stored_name, folder)
         self._wake.set()
         return doc, False
+
+    def retry(self, doc_id: int) -> Document | None:
+        self.library.requeue_failed(doc_id)
+        self._wake.set()
+        return self.library.get_document(doc_id)
 
     def delete(self, doc_id: int) -> bool:
         doc = self.library.delete_document(doc_id)
@@ -95,25 +129,38 @@ class Ingestor:
             self._process(doc)
         except DocumentGone:
             log.info("document %s deleted while processing", doc.id)
-        except ExtractionError as exc:
-            log.warning("could not read %s: %s", doc.filename, exc)
-            self.library.set_status(doc.id, "error", error=exc.code)
-        except Exception:
-            log.exception("failed to process %s", doc.filename)
-            if self.library.get_document(doc.id) is not None:
-                self.library.set_status(doc.id, "error", error="internal")
+        except Exception as exc:
+            if (
+                self._stop.is_set()
+            ):  # closing the app can break anything midway; that says nothing about the file
+                log.info("stopped while reading %s; it is read again on the next start", doc.filename)
+                self.library.release_interrupted()
+            elif isinstance(exc, ExtractionError):
+                log.warning("could not read %s: %s", doc.filename, exc)
+                detail = exc.detail if exc.code == "link" else None
+                self.library.set_status(doc.id, "error", error=exc.code, error_detail=detail)
+            else:
+                log.exception("failed to process %s", doc.filename)
+                if self.library.get_document(doc.id) is not None:
+                    self.library.set_status(doc.id, "error", error="internal")
         return True
+
+    def _check_stop(self):
+        if self._stop.is_set():
+            raise Interrupted()
 
     def _process(self, doc: Document):
         last = [0.0]
 
         def report(fraction: float):
+            self._check_stop()
             # Throttle writes: every 2 % is plenty for a progress bar.
             if fraction - last[0] >= 0.02 or fraction >= 1.0:
                 last[0] = fraction
                 self.library.set_progress(doc.id, round(fraction, 3))
 
-        extraction = extract(self.path_of(doc), ocr=self.ocr, progress=lambda f: report(f * EXTRACT_SHARE))
+        ocr = RetryingOcr(self.ocr, self._check_stop)
+        extraction = extract(self.path_of(doc), ocr=ocr, progress=lambda f: report(f * EXTRACT_SHARE))
         chunks = chunk_sections(extraction.sections)
         if not chunks:
             raise ExtractionError("empty")

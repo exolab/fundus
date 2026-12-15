@@ -55,10 +55,12 @@ class Document:
     pictures_done: int = 0
     pictures_error: str | None = None
     pictures_cost_usd: float | None = None
+    error_detail: str | None = None
 
     PUBLIC = (
         "id", "filename", "kind", "size", "pages", "status", "progress", "error", "chunks", "added_at",
         "folder", "pictures", "pictures_status", "pictures_done", "pictures_error", "pictures_cost_usd",
+        "error_detail",
     )  # fmt: skip
 
     def public(self) -> dict:
@@ -157,7 +159,7 @@ create table if not exists picture_descriptions (
 
 DOC_COLUMNS = (
     "id, filename, kind, size, pages, status, progress, error, chunk_count, added_at, sha256, stored_name, "
-    "folder, pictures, pictures_status, pictures_done, pictures_error, pictures_cost_usd"
+    "folder, pictures, pictures_status, pictures_done, pictures_error, pictures_cost_usd, error_detail"
 )
 
 # Columns added after the first release: (table, column, definition). Existing libraries get them on open.
@@ -170,6 +172,7 @@ MIGRATIONS = [
     ("documents", "pictures_cost_usd", "real"),
     ("chunks", "origin", "text not null default 'text'"),
     ("documents", "attempts", "integer not null default 0"),
+    ("documents", "error_detail", "text"),
 ]
 # A document that was being read when the app died this many times is given up instead of retried.
 MAX_ATTEMPTS = 2
@@ -259,6 +262,17 @@ class Library:
                 existing = {row[1] for row in db.execute(f"pragma table_info({table})")}
                 if column not in existing:
                     db.execute(f"alter table {table} add column {column} {definition}")
+            self._recheck_damaged_once(db)
+
+    @staticmethod
+    def _recheck_damaged_once(db):
+        """Up to 0.2.0 a failure of our own could be stored as "damaged"; read those files once more."""
+        done = db.execute("insert or ignore into meta(key, value) values ('rechecked_damaged', '1')")
+        if done.rowcount:
+            db.execute(
+                "update documents set status = 'queued', progress = 0, error = null, attempts = 0 "
+                "where status = 'error' and error = 'unreadable'"
+            )
 
     def _ensure_vector_index(self):
         db = self._db()
@@ -388,14 +402,15 @@ class Library:
         progress: float | None = None,
         error: str | None = None,
         pages: int | None = None,
+        error_detail: str | None = None,
     ):
         db = self._db()
         with self._write_lock, db:
             db.execute(
                 "update documents set status = ?, progress = coalesce(?, progress), error = ?, "
-                "pages = coalesce(?, pages), attempts = case when ? = 'ready' then 0 else attempts end "
-                "where id = ?",
-                (status, progress, error, pages, status, doc_id),
+                "error_detail = ?, pages = coalesce(?, pages), "
+                "attempts = case when ? = 'ready' then 0 else attempts end where id = ?",
+                (status, progress, error, error_detail, pages, status, doc_id),
             )
 
     def set_progress(self, doc_id: int, progress: float):
@@ -408,15 +423,33 @@ class Library:
         with self._write_lock, db:
             db.execute(
                 "update documents set status = 'processing', progress = 0, error = null, "
-                "attempts = attempts + 1 where id = ?",
+                "error_detail = null, attempts = attempts + 1 where id = ?",
                 (doc_id,),
+            )
+
+    def requeue_failed(self, doc_id: int):
+        db = self._db()
+        with self._write_lock, db:
+            db.execute(
+                "update documents set status = 'queued', progress = 0, error = null, error_detail = null, "
+                "attempts = 0 where id = ? and status = 'error'",
+                (doc_id,),
+            )
+
+    def release_interrupted(self):
+        """The app is closing normally: back into the queue, without counting it as a crash."""
+        db = self._db()
+        with self._write_lock, db:
+            db.execute(
+                "update documents set status = 'queued', progress = 0, attempts = max(attempts - 1, 0) "
+                "where status = 'processing'"
             )
 
     def requeue_interrupted(self) -> int:
         db = self._db()
         with self._write_lock, db:
             db.execute(
-                "update documents set status = 'error', error = 'unreadable' "
+                "update documents set status = 'error', error = 'internal' "
                 "where status = 'processing' and attempts >= ?",
                 (MAX_ATTEMPTS,),
             )

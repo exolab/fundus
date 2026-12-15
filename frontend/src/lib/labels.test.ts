@@ -45,7 +45,7 @@ describe("locationLabel", () => {
 describe("docErrorMessage", () => {
   it("has a friendly message for every error code in both languages", () => {
     for (const t of [de, en]) {
-      for (const code of ["encrypted", "unreadable", "empty", "internal"] as const) {
+      for (const code of ["encrypted", "unreadable", "empty", "internal", "link"] as const) {
         const msg = docErrorMessage(code, t);
         expect(msg).not.toContain("doc.error.");
         expect(msg.length).toBeGreaterThan(10);

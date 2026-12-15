@@ -9,7 +9,7 @@ let nextId = 1;
 const doc = (filename: string, folder = "", over: Partial<Doc> = {}): Doc => ({
   id: nextId++, filename, folder, kind: "pdf", size: 1, pages: 1, status: "ready", progress: 1, error: null,
   chunks: 1, added_at: "2026-12-15T00:00:00Z", pictures: 0, pictures_status: "none", pictures_done: 0,
-  pictures_error: null, pictures_cost_usd: null, ...over,
+  pictures_error: null, pictures_cost_usd: null, error_detail: null, ...over,
 });
 
 describe("buildTree", () => {

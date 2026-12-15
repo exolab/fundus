@@ -188,3 +188,19 @@ def test_describer_uses_the_small_picture_model_by_default(tmp_path, monkeypatch
 
     assert seen == ["claude-haiku-5-5", "claude-sonnet-5-5"]
     services.library.close()
+
+
+def test_quitting_puts_the_document_being_read_back_in_the_queue(tmp_path, embedder, fake_ocr):
+    services = desktop.build_services(
+        tmp_path / "data", embedder=embedder, ocr=fake_ocr, secrets=MemorySecrets()
+    )
+    doc = services.library.add_document("a.pdf", "pdf", "sha", 1, "sha.pdf")
+    services.library.start_processing(doc.id)
+
+    class Server:
+        should_exit = False
+
+    desktop.shutdown(services, Server())
+
+    assert services.library.get_document(doc.id).status == "queued"
+    services.library.close()

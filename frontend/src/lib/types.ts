@@ -2,7 +2,7 @@
 export type Kind = "pdf" | "docx" | "xlsx" | "pptx" | "image" | "text" | "web" | "ebook" | "email";
 export type PictureStatus = "none" | "pending" | "queued" | "processing" | "done" | "skipped" | "error";
 export type Status = "queued" | "processing" | "ready" | "error";
-export type ErrorCode = "encrypted" | "unreadable" | "empty" | "internal";
+export type ErrorCode = "encrypted" | "unreadable" | "empty" | "internal" | "link";
 export type Provider = "anthropic" | "openai";
 export type Language = "auto" | "de" | "en";
 
@@ -17,6 +17,8 @@ export interface Doc {
   status: Status;
   progress: number;
   error: ErrorCode | null;
+  /** The address when error = "link", otherwise null. */
+  error_detail: string | null;
   chunks: number;
   added_at: string;
   pictures: number;

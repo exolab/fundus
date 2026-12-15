@@ -30,8 +30,9 @@ type Kind = "pdf" | "docx" | "xlsx" | "pptx" | "image" | "text" | "web" | "ebook
 type PictureStatus = "none" | "pending" | "queued" | "processing" | "done" | "skipped" | "error";
 type Status = "queued" | "processing" | "ready" | "error";
 // encrypted = password-protected; unreadable = damaged or not what the extension says;
-// empty = no readable text found; internal = unexpected failure (details in the log file)
-type ErrorCode = "encrypted" | "unreadable" | "empty" | "internal";
+// empty = no readable text found; link = the file is only a web link (address in error_detail);
+// internal = reading failed on our side, e.g. text recognition (details in the log file)
+type ErrorCode = "encrypted" | "unreadable" | "empty" | "internal" | "link";
 
 interface Document {
   id: number;
@@ -42,6 +43,7 @@ interface Document {
   status: Status;
   progress: number;        // 0..1, meaningful while processing
   error: ErrorCode | null; // only when status = "error"; the UI shows a localized message
+  error_detail: string | null; // the address when error = "link", otherwise null; untrusted, show as plain text
   chunks: number;
   added_at: string;        // ISO 8601
   folder: string;          // "" = top level; nested with "/" e.g. "Auto Unterlagen/Golf" (from a dropped folder, a zip or an email)
@@ -92,6 +94,7 @@ words in `snippet` happens client-side.
 | PATCH | `/api/documents/{id}` | `{ folder: string }` ("" = top level) | `Document`: the document moved to that folder |
 | POST | `/api/folders/move` | `{ path: string, to: string }` (`to` = the folder's new full path; renaming = same parent, new name) | `{ moved: number }`; `400` when `to` is inside `path` or either is empty. Moving into an existing folder merges them |
 | DELETE | `/api/documents/{id}` | – | `204` |
+| POST | `/api/documents/{id}/retry` | – | `Document`: a failed document is queued again; any other is returned unchanged. Adding a failed file again does the same |
 | GET | `/api/documents/{id}/file` | `?token=` | the original file with its content type |
 | POST | `/api/documents/{id}/open` | – | `204`; opens the original in the OS default app |
 | GET | `/api/search` | `?q=<text>&limit=20` | `{ results: Hit[] }` (empty `q` → empty list) |

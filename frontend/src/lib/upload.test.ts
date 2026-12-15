@@ -21,7 +21,7 @@ const doc = (id: number, filename: string): Doc => ({
   pictures_status: "none",
   pictures_done: 0,
   pictures_error: null,
-  pictures_cost_usd: null,
+  pictures_cost_usd: null, error_detail: null,
 });
 
 const added = (filename: string, archive?: string): UploadResult => ({ filename, archive, document: doc(1, filename) });

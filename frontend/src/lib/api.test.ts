@@ -159,6 +159,15 @@ describe("createApi — export, costs, folders, uploads", () => {
   });
 });
 
+describe("createApi — retrying", () => {
+  it("asks the backend to read a failed document again", async () => {
+    const fetchFn = mockFetch(200, {});
+    await createApi("t", fetchFn as unknown as typeof fetch, () => {}).retryDocument(7);
+    const [url, init] = fetchFn.mock.calls[0] as unknown as [string, RequestInit];
+    expect([url, init.method]).toEqual(["/api/documents/7/retry", "POST"]);
+  });
+});
+
 describe("createApi — moving", () => {
   it("moves a document and a folder", async () => {
     const fetchFn = mockFetch(200, { moved: 2 });

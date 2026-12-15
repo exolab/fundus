@@ -1,5 +1,6 @@
 """Turn an uploaded file into plain-text sections that remember where they came from."""
 
+import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -48,6 +49,7 @@ KINDS_BY_EXTENSION = {
 }
 
 Progress = Callable[[float], None]
+MAX_LINK_BYTES = 2048
 ZIP_SIZE_CHECKED = {".docx", ".xlsx", ".xlsm", ".pptx", ".odt", ".ods", ".odp", ".epub"}
 
 
@@ -56,11 +58,16 @@ class Ocr(Protocol):
 
 
 class ExtractionError(Exception):
-    """code: encrypted | unreadable | empty — shown to the user as a localized message."""
+    """code: encrypted | unreadable | empty | link — shown to the user as a localized message."""
 
     def __init__(self, code: str, detail: str = ""):
         super().__init__(f"{code}: {detail}" if detail else code)
         self.code = code
+        self.detail = detail
+
+
+class EngineError(Exception):
+    """Reading failed on our side. extract() passes it on instead of calling the file damaged."""
 
 
 @dataclass
@@ -79,6 +86,14 @@ class Extraction:
 
 def detect_kind(filename: str | Path) -> str | None:
     return KINDS_BY_EXTENSION.get(Path(filename).suffix.lower())
+
+
+def saved_link(path: Path) -> str | None:
+    """The URL if the file is nothing but a web link, as some shops' "download" buttons save it."""
+    if path.stat().st_size > MAX_LINK_BYTES:
+        return None
+    text = path.read_bytes().decode("utf-8", errors="replace").strip()
+    return text if re.fullmatch(r"https?://[!-~]+", text) else None
 
 
 def _extractor(path: Path, ocr: Ocr, report: Progress):
@@ -113,13 +128,15 @@ def extract(path: Path, ocr: Ocr, progress: Progress | None = None) -> Extractio
     run = _extractor(path, ocr, report)
     if run is None:
         raise ExtractionError("unreadable", f"unsupported file type {path.suffix!r}")
+    if detect_kind(path) not in ("text", "web") and (link := saved_link(path)):
+        raise ExtractionError("link", link)
     try:
         if path.suffix.lower() in ZIP_SIZE_CHECKED:
             from .ziplimits import check_zip
 
             check_zip(path)
         result = run()
-    except ExtractionError:
+    except (ExtractionError, EngineError):
         raise
     except Exception as exc:  # parsers raise many different types for damaged files
         raise ExtractionError("unreadable", f"{type(exc).__name__}: {exc}") from exc

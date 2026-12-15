@@ -265,6 +265,19 @@ function Workspace({
     [api, notify, forgetDocuments, t],
   );
 
+  const retryDoc = useCallback(
+    async (doc: Doc) => {
+      try {
+        await api.retryDocument(doc.id);
+      } catch {
+        notify(t("doc.retry.failed", { name: doc.filename }), "error");
+      } finally {
+        refresh.current();
+      }
+    },
+    [api, notify, t],
+  );
+
   const removeFolder = useCallback(
     async (folder: FolderNode) => {
       try {
@@ -613,6 +626,7 @@ function Workspace({
           onAdd={addItems}
           onOpenDoc={openDoc}
           onRemove={removeDoc}
+          onRetry={retryDoc}
           onRemoveFolder={removeFolder}
           onMove={moveItem}
           onRenameFolder={renameFolder}

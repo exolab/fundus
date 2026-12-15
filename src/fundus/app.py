@@ -233,6 +233,7 @@ def shutdown(services: Services, server):
     services.ingestor.stop()
     if services.pictures is not None:
         services.pictures.stop()
+    services.library.release_interrupted()  # in case the worker did not stop in time
     services.library.close()
 
 

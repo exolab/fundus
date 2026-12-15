@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type
 import { useLang, useT } from "../i18n-context";
 import { buildTree, filesFromDirectoryInput, folderStatus, type FolderNode, type UploadItem } from "../lib/folders";
 import { plural } from "../lib/i18n";
-import { docErrorMessage } from "../lib/labels";
+import { canRetry, docErrorMessage } from "../lib/labels";
 import {
   INTERNAL_DRAG_TYPE,
   canDropOn,
@@ -42,6 +42,7 @@ interface Props {
   onAdd: (items: UploadItem[]) => void;
   onOpenDoc: (doc: Doc) => void;
   onRemove: (doc: Doc) => Promise<void>;
+  onRetry: (doc: Doc) => Promise<void>;
   onRemoveFolder: (folder: FolderNode) => Promise<void>;
   /** Move a document or folder into `destination` ("" = top level). */
   onMove: (item: DragItem, destination: string) => Promise<void>;
@@ -215,6 +216,7 @@ export function Sidebar(props: Props) {
     renaming,
     setExpanded,
     openDoc: props.onOpenDoc,
+    retry: props.onRetry,
     openMenuAt,
     dragHandlers,
     startRename: (path) => setRenaming(path),
@@ -327,6 +329,7 @@ interface TreeContext {
   renaming: string | null;
   setExpanded: (path: string, expanded: boolean) => void;
   openDoc: (doc: Doc) => void;
+  retry: (doc: Doc) => Promise<void>;
   openMenuAt: (target: Target, at: { x: number; y: number }) => void;
   dragHandlers: (target: Target, dropPath: string | null) => Record<string, unknown>;
   startRename: (path: string) => void;
@@ -586,6 +589,20 @@ function DocRow({ doc, depth, ctx }: { doc: Doc; depth: number; ctx: TreeContext
       {doc.status === "error" && (
         <p className="row-error" style={indent(depth + 2)}>
           {docErrorMessage(doc.error, t)}
+          {doc.error_detail && <span className="row-error-detail">{doc.error_detail}</span>}
+          {canRetry(doc.error) && (
+            <>
+              {" "}
+              <button
+                type="button"
+                className="link-btn"
+                aria-label={t("doc.retry.label", { name: doc.filename })}
+                onClick={() => void ctx.retry(doc)}
+              >
+                {t("doc.retry")}
+              </button>
+            </>
+          )}
         </p>
       )}
       {doc.status === "ready" && doc.pictures_status === "error" && (

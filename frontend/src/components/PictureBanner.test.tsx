@@ -5,7 +5,7 @@ import { PictureBanner } from "./PictureBanner";
 
 const doc = (id: number, pictures: number): Doc => ({
   id, filename: `d${id}.pdf`, folder: "", kind: "pdf", size: 1, pages: 1, status: "ready", progress: 1, error: null,
-  chunks: 1, added_at: "", pictures, pictures_status: "pending", pictures_done: 0, pictures_error: null, pictures_cost_usd: null,
+  chunks: 1, added_at: "", pictures, pictures_status: "pending", pictures_done: 0, pictures_error: null, pictures_cost_usd: null, error_detail: null,
 });
 
 const settings = (hasKey: boolean): Settings => ({

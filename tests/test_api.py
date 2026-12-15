@@ -118,6 +118,7 @@ def test_upload_queues_documents_and_flags_duplicates_and_unsupported(client, ma
     assert set(first["document"]) == {
         "id", "filename", "kind", "size", "pages", "status", "progress", "error", "chunks", "added_at",
         "folder", "pictures", "pictures_status", "pictures_done", "pictures_error", "pictures_cost_usd",
+        "error_detail",
     }  # fmt: skip
     assert duplicate == {"filename": "Golf Kopie.pdf", "document": first["document"], "duplicate": True}
     assert unsupported == {"filename": "setup.exe", "error": "unsupported"}
@@ -816,3 +817,11 @@ def test_key_check_errors_do_not_echo_provider_text(client, monkeypatch):
 
     assert body["code"] == "auth"
     assert "sk-" not in str(body)
+
+
+def test_failed_documents_can_be_retried(client, library):
+    doc_id = upload(client, ("a.txt", b"Text")).json()["results"][0]["document"]["id"]
+    library.set_status(doc_id, "error", error="internal")
+
+    assert client.post(f"/api/documents/{doc_id}/retry").json()["status"] == "queued"
+    assert client.post("/api/documents/999/retry").status_code == 404

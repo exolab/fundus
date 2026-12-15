@@ -8,7 +8,7 @@ const norm = (s: string) => s.replace(/\s/g, " ");
 
 const doc = (id: number, over: Partial<Doc> = {}): Doc => ({
   id, filename: `d${id}.pdf`, folder: "", kind: "pdf", size: 1, pages: 1, status: "ready", progress: 1, error: null,
-  chunks: 1, added_at: "", pictures: 10, pictures_status: "none", pictures_done: 0, pictures_error: null, pictures_cost_usd: null,
+  chunks: 1, added_at: "", pictures: 10, pictures_status: "none", pictures_done: 0, pictures_error: null, pictures_cost_usd: null, error_detail: null,
   ...over,
 });
 
@@ -72,7 +72,7 @@ describe("finishNotice", () => {
   });
 
   it("leaves out an unknown cost", () => {
-    const docs = [doc(1, { pictures_status: "done", pictures_done: 1, pictures_cost_usd: null })];
+    const docs = [doc(1, { pictures_status: "done", pictures_done: 1, pictures_cost_usd: null, error_detail: null })];
     expect(finishNotice(docs, false, de, "de").text).toBe("Fertig: 1 Bild beschrieben.");
   });
 

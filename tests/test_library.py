@@ -314,3 +314,23 @@ def test_folder_cannot_move_into_itself(library):
     with pytest.raises(ValueError):
         library.move_folder("Auto", "Auto/Golf")
     assert library.move_folder("Auto", "Auto") == 0
+
+
+def test_earlier_damaged_verdicts_are_rechecked_once_after_the_update(tmp_path, embedder):
+    import sqlite3
+
+    db = sqlite3.connect(tmp_path / "f.db")
+    db.executescript(OLD_SCHEMA)
+    db.execute("update documents set status = 'error', error = 'unreadable', chunk_count = 0")
+    db.commit()
+    db.close()
+
+    lib = Library(tmp_path / "f.db", embedder_name=embedder.name, dim=embedder.dim)
+    [doc] = lib.list_documents()
+    assert (doc.status, doc.error) == ("queued", None)
+    lib.set_status(doc.id, "error", error="unreadable")  # now it really is damaged
+    lib.close()
+
+    lib = Library(tmp_path / "f.db", embedder_name=embedder.name, dim=embedder.dim)
+    assert lib.list_documents()[0].status == "error"
+    lib.close()

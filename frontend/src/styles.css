@@ -529,6 +529,16 @@ mark {
   color: var(--danger);
 }
 
+.row-error .link-btn {
+  font-size: inherit;
+}
+
+.row-error-detail {
+  display: block;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
 .rename-input {
   flex: 1;
   min-width: 0;

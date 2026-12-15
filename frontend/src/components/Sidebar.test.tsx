@@ -8,7 +8,7 @@ let id = 1;
 const doc = (filename: string, folder = "", over: Partial<Doc> = {}): Doc => ({
   id: id++, filename, folder, kind: "pdf", size: 1000, pages: 2, status: "ready", progress: 1, error: null,
   chunks: 1, added_at: "", pictures: 0, pictures_status: "none", pictures_done: 0, pictures_error: null,
-  pictures_cost_usd: null, ...over,
+  pictures_cost_usd: null, error_detail: null, ...over,
 });
 
 function setup(docs: Doc[], extra: { hasKey?: boolean; selectedDocId?: number } = {}) {
@@ -18,6 +18,7 @@ function setup(docs: Doc[], extra: { hasKey?: boolean; selectedDocId?: number } 
     onAdd: vi.fn(),
     onOpenDoc: vi.fn(),
     onRemove: vi.fn(async () => {}),
+    onRetry: vi.fn(async () => {}),
     onRemoveFolder: vi.fn(async () => {}),
     onMove: vi.fn(async () => {}),
     onRenameFolder: vi.fn(async () => {}),
@@ -82,6 +83,27 @@ describe("Sidebar tree", () => {
     expect(row("lesen.pdf")).toHaveTextContent("liest … 45 %");
     expect(row("warten.pdf")).toHaveTextContent("wartet");
     expect(screen.getByText(/Mit einem Passwort geschützt/)).toBeInTheDocument();
+  });
+
+  it("offers another try when reading went wrong", () => {
+    const broken = doc("Ulmia.pdf", "", { status: "error", error: "internal" });
+    const { props } = setup([broken]);
+    fireEvent.click(screen.getByRole("button", { name: "Ulmia.pdf noch einmal lesen" }));
+    expect(props.onRetry).toHaveBeenCalledWith(broken);
+  });
+
+  it("offers no retry where it cannot help", () => {
+    setup([
+      doc("geheim.pdf", "", { status: "error", error: "encrypted" }),
+      doc("leer.pdf", "", { status: "error", error: "empty" }),
+      doc("link.pdf", "", { status: "error", error: "link", error_detail: "https://shop.example/a.pdf" }),
+    ]);
+    expect(screen.queryByRole("button", { name: /noch einmal lesen/ })).toBeNull();
+  });
+
+  it("shows the address when a file only contains a link", () => {
+    setup([doc("router_lift.pdf", "", { status: "error", error: "link", error_detail: "https://shop.example/a.pdf" })]);
+    expect(screen.getByText(/nur einen Link/)).toHaveTextContent("https://shop.example/a.pdf");
   });
 
   it("shows picture progress", () => {

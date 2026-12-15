@@ -90,6 +90,7 @@ export function createApi(token: string, fetchFn: typeof fetch, onUnauthorized: 
         `/api/conversations/${id}/export`,
         jsonBody("POST", message == null ? { language } : { message, language }),
       ),
+    retryDocument: (id: number) => json<Doc>(`/api/documents/${id}/retry`, { method: "POST" }),
     deleteDocument: (id: number) => json<void>(`/api/documents/${id}`, { method: "DELETE" }),
     openDocument: (id: number) => json<void>(`/api/documents/${id}/open`, { method: "POST" }),
     fileUrl: (id: number) => withToken(`/api/documents/${id}/file`, token),

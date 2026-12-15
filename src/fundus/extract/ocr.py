@@ -19,6 +19,11 @@ class RapidOcr:
                 self._engine = RapidOCR(params={"Global.log_level": "error"})
             return self._engine
 
+    def reset(self):
+        """Drop the engine; the next read loads a fresh one."""
+        with self._lock:
+            self._engine = None
+
     def read(self, image: Image.Image) -> str:
         result = self._get_engine()(np.asarray(image.convert("RGB")))
         return "\n".join(result.txts or ()) if result is not None else ""
