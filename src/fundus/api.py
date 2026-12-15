@@ -27,6 +27,16 @@ log = logging.getLogger(__name__)
 
 ASK_SOURCES = 8
 CONVERT_FOR_DISPLAY = {".heic", ".heif", ".tif", ".tiff"}
+WEB_TYPES = (
+    ("text/javascript", ".js"),
+    ("text/javascript", ".mjs"),
+    ("text/css", ".css"),
+    ("application/json", ".json"),
+    ("image/svg+xml", ".svg"),
+    ("font/woff2", ".woff2"),
+    ("font/woff", ".woff"),
+    ("application/wasm", ".wasm"),
+)
 
 
 class SettingsUpdate(BaseModel):
@@ -75,6 +85,11 @@ def create_app(
     scratch_dir: Path,
     open_file: Callable[[Path], None] = open_with_os,
 ) -> FastAPI:
+    # Python's mimetypes reads the Windows registry, which sometimes maps .js to text/plain;
+    # WebView2 then refuses to run the UI's scripts.
+    for media_type, extension in WEB_TYPES:
+        mimetypes.add_type(media_type, extension)
+
     app = FastAPI(title="Fundus", version=__version__, docs_url=None, redoc_url=None, openapi_url=None)
 
     @app.middleware("http")

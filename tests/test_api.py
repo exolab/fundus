@@ -299,3 +299,19 @@ def test_ask_reports_provider_errors_after_partial_answer(client, secrets, monke
 
     assert [e for e, _ in events] == ["sources", "delta", "error"]
     assert events[-1][1]["code"] == "rate_limit"
+
+
+def test_ui_assets_get_web_content_types_even_if_the_os_registry_disagrees(make_client, static):
+    import mimetypes
+
+    mimetypes.add_type("text/plain", ".js")  # what some Windows registries report
+    assets = static / "assets"
+    assets.mkdir()
+    for name in ("app.js", "pdf.worker.mjs", "app.css"):
+        (assets / name).write_text("x")
+
+    client = make_client(token_header=False)
+
+    assert client.get("/assets/app.js").headers["content-type"].startswith("text/javascript")
+    assert client.get("/assets/pdf.worker.mjs").headers["content-type"].startswith("text/javascript")
+    assert client.get("/assets/app.css").headers["content-type"].startswith("text/css")
