@@ -1,0 +1,13 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+node_modules/
+dist/
+build/
+.claude/worktrees/
+/models/
+src/fundus/static/
+*.egg-info/
+.DS_Store
