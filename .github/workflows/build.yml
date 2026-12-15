@@ -8,12 +8,31 @@ on:
   workflow_dispatch:
 
 jobs:
-  test:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+  # One test job per platform, so a shortage of macOS runners (it happens) does not also
+  # block the Windows installer, and vice versa.
+  test-macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - uses: actions/cache@v4
+        with:
+          path: models
+          key: models-${{ hashFiles('scripts/fetch_models.py') }}
+      - run: uv sync --frozen
+      - run: uv run python scripts/fetch_models.py
+      - run: uv run ruff check src tests scripts
+      - run: uv run pytest -q
+      - run: npm ci && npm test
+        working-directory: frontend
+
+  test-windows:
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
@@ -34,7 +53,7 @@ jobs:
         working-directory: frontend
 
   macos:
-    needs: test
+    needs: test-macos
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -61,7 +80,7 @@ jobs:
           if-no-files-found: error
 
   windows:
-    needs: test
+    needs: test-windows
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
