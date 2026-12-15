@@ -10,6 +10,7 @@ from lxml import html as lxml_html
 from . import Extraction, Section
 from .office import HeadingTracker
 from .plain import decode
+from .ziplimits import read_part
 
 HEADINGS = {f"h{i}": i for i in range(1, 7)}
 BLOCKS = {
@@ -65,9 +66,9 @@ def extract_html(path: Path) -> Extraction:
 
 def _spine(zf: zipfile.ZipFile) -> list[str]:
     parser = etree.XMLParser(resolve_entities=False, no_network=True)
-    container = etree.fromstring(zf.read("META-INF/container.xml"), parser)
+    container = etree.fromstring(read_part(zf, "META-INF/container.xml"), parser)
     opf_path = container.find(".//{*}rootfile").get("full-path")
-    opf = etree.fromstring(zf.read(opf_path), parser)
+    opf = etree.fromstring(read_part(zf, opf_path), parser)
     base = posixpath.dirname(opf_path)
     manifest = {item.get("id"): item.get("href") for item in opf.iterfind(".//{*}manifest/{*}item")}
     order = [manifest.get(ref.get("idref")) for ref in opf.iterfind(".//{*}spine/{*}itemref")]
@@ -84,5 +85,5 @@ def extract_epub(path: Path) -> Extraction:
         names = set(zf.namelist())
         for chapter in chapters:
             if chapter in names:
-                sections.extend(html_sections(_parse(zf.read(chapter))))
+                sections.extend(html_sections(_parse(read_part(zf, chapter))))
     return Extraction(kind="ebook", pages=len(sections) or None, sections=sections)

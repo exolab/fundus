@@ -169,7 +169,10 @@ MIGRATIONS = [
     ("documents", "pictures_error", "text"),
     ("documents", "pictures_cost_usd", "real"),
     ("chunks", "origin", "text not null default 'text'"),
+    ("documents", "attempts", "integer not null default 0"),
 ]
+# A document that was being read when the app died this many times is given up instead of retried.
+MAX_ATTEMPTS = 2
 
 
 def query_terms(query: str) -> list[str]:
@@ -390,8 +393,9 @@ class Library:
         with self._write_lock, db:
             db.execute(
                 "update documents set status = ?, progress = coalesce(?, progress), error = ?, "
-                "pages = coalesce(?, pages) where id = ?",
-                (status, progress, error, pages, doc_id),
+                "pages = coalesce(?, pages), attempts = case when ? = 'ready' then 0 else attempts end "
+                "where id = ?",
+                (status, progress, error, pages, status, doc_id),
             )
 
     def set_progress(self, doc_id: int, progress: float):
@@ -399,9 +403,23 @@ class Library:
         with self._write_lock, db:
             db.execute("update documents set progress = ? where id = ?", (progress, doc_id))
 
+    def start_processing(self, doc_id: int):
+        db = self._db()
+        with self._write_lock, db:
+            db.execute(
+                "update documents set status = 'processing', progress = 0, error = null, "
+                "attempts = attempts + 1 where id = ?",
+                (doc_id,),
+            )
+
     def requeue_interrupted(self) -> int:
         db = self._db()
         with self._write_lock, db:
+            db.execute(
+                "update documents set status = 'error', error = 'unreadable' "
+                "where status = 'processing' and attempts >= ?",
+                (MAX_ATTEMPTS,),
+            )
             return db.execute(
                 "update documents set status = 'queued', progress = 0 where status = 'processing'"
             ).rowcount

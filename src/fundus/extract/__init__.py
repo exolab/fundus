@@ -48,6 +48,7 @@ KINDS_BY_EXTENSION = {
 }
 
 Progress = Callable[[float], None]
+ZIP_SIZE_CHECKED = {".docx", ".xlsx", ".xlsm", ".pptx", ".odt", ".ods", ".odp", ".epub"}
 
 
 class Ocr(Protocol):
@@ -113,6 +114,10 @@ def extract(path: Path, ocr: Ocr, progress: Progress | None = None) -> Extractio
     if run is None:
         raise ExtractionError("unreadable", f"unsupported file type {path.suffix!r}")
     try:
+        if path.suffix.lower() in ZIP_SIZE_CHECKED:
+            from .ziplimits import check_zip
+
+            check_zip(path)
         result = run()
     except ExtractionError:
         raise

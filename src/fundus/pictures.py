@@ -81,7 +81,10 @@ def _page_loader(path: Path, index: int) -> Callable[[], Image.Image]:
 
         document = pdfium.PdfDocument(path)
         try:
-            return document[index].render(scale=PDF_RENDER_SCALE).to_pil().convert("RGB")
+            from .extract.pdf import render_scale
+
+            page = document[index]
+            return page.render(scale=render_scale(*page.get_size(), PDF_RENDER_SCALE)).to_pil().convert("RGB")
         finally:
             document.close()
 

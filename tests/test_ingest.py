@@ -146,3 +146,23 @@ def test_start_requeues_documents_interrupted_by_a_crash(ingestor, library, make
         assert library.get_document(doc.id).status == "ready"
     finally:
         ingestor.stop()
+
+
+def test_a_document_that_keeps_crashing_the_app_is_given_up(ingestor, library, make_pdf):
+    doc, _ = ingestor.submit(make_pdf(["Text genug für eine Seite."]).read_bytes(), "a.pdf")
+
+    for _ in range(2):  # the app dies twice while reading this document
+        library.start_processing(doc.id)
+        library.requeue_interrupted()
+
+    gave_up = library.get_document(doc.id)
+    assert (gave_up.status, gave_up.error) == ("error", "unreadable")
+
+
+def test_a_single_interruption_is_retried(ingestor, library, make_pdf):
+    doc, _ = ingestor.submit(make_pdf(["Text genug für eine Seite."]).read_bytes(), "a.pdf")
+
+    library.start_processing(doc.id)
+    library.requeue_interrupted()
+
+    assert library.get_document(doc.id).status == "queued"

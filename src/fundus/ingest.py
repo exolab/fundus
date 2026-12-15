@@ -78,7 +78,7 @@ class Ingestor:
         doc = self.library.next_queued()
         if doc is None:
             return False
-        self.library.set_status(doc.id, "processing", progress=0.0)
+        self.library.start_processing(doc.id)
         try:
             self._process(doc)
         except DocumentGone:

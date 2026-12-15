@@ -7,6 +7,7 @@ from lxml import etree
 
 from . import Extraction, Section
 from .office import HeadingTracker, rows_to_lines
+from .ziplimits import read_part
 
 NS = {
     "office": "urn:oasis:names:tc:opendocument:xmlns:office:1.0",
@@ -15,6 +16,7 @@ NS = {
     "draw": "urn:oasis:names:tc:opendocument:xmlns:drawing:1.0",
 }
 MAX_REPEAT = 50  # empty filler rows/columns are stored as huge repeat counts
+MAX_SPACES = 100  # <text:s text:c="…"> — a crafted file could ask for millions
 
 
 def _q(prefix: str, name: str) -> str:
@@ -24,7 +26,7 @@ def _q(prefix: str, name: str) -> str:
 def _content(path: Path):
     with zipfile.ZipFile(path) as zf:
         parser = etree.XMLParser(resolve_entities=False, no_network=True, huge_tree=False)
-        return etree.fromstring(zf.read("content.xml"), parser)
+        return etree.fromstring(read_part(zf, "content.xml"), parser)
 
 
 def _text(element) -> str:
@@ -32,7 +34,7 @@ def _text(element) -> str:
     parts = [element.text or ""]
     for child in element:
         if child.tag == _q("text", "s"):
-            parts.append(" " * int(child.get(_q("text", "c"), "1")))
+            parts.append(" " * min(MAX_SPACES, max(0, int(child.get(_q("text", "c"), "1") or 1))))
         elif child.tag == _q("text", "tab"):
             parts.append("\t")
         elif child.tag == _q("text", "line-break"):

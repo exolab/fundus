@@ -11,6 +11,7 @@ FLAG_ENCRYPTED = 0x0100
 FLAG_TABLE_1 = 0x0200
 FIB_FC_CLX = 0x01A2  # FibRgFcLcb97.fcClx / lcbClx
 COMPRESSED = 0x40000000
+MAX_DOC_CHARS = 50_000_000  # piece lengths are file-controlled; never build more text than this
 
 # Field codes: \x13 instruction \x14 result \x15 — keep the result, drop the instruction.
 _FIELD_WITH_RESULT = re.compile(r"\x13[^\x13\x14\x15]*\x14([^\x13\x15]*)\x15")
@@ -30,15 +31,19 @@ def _pieces(word: bytes, table: bytes) -> str:
     plc = clx[i + 5 : i + 5 + lcb]
     count = (lcb - 4) // 12
     cps = struct.unpack_from(f"<{count + 1}I", plc, 0)
-    text = []
+    text, total = [], 0
     for k in range(count):
         fc = struct.unpack_from("<I", plc, 4 * (count + 1) + 8 * k + 2)[0]
-        length = cps[k + 1] - cps[k]
+        length = max(0, min(cps[k + 1] - cps[k], MAX_DOC_CHARS - total))
         if fc & COMPRESSED:
             start = (fc & ~COMPRESSED) // 2
-            text.append(word[start : start + length].decode("cp1252", errors="replace"))
+            piece = word[start : start + length].decode("cp1252", errors="replace")
         else:
-            text.append(word[fc : fc + 2 * length].decode("utf-16-le", errors="replace"))
+            piece = word[fc : fc + 2 * length].decode("utf-16-le", errors="replace")
+        text.append(piece)
+        total += len(piece)
+        if total >= MAX_DOC_CHARS:
+            break
     return "".join(text)
 
 
