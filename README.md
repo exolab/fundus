@@ -24,6 +24,24 @@ search them, and, with your own Claude or ChatGPT key, ask questions about them.
 
 ## Privacy: what leaves your computer
 
+```mermaid
+flowchart LR
+  subgraph local["Your computer · works offline"]
+    docs["Documents, folders, zips"] --> read["Read + OCR"]
+    read --> index[("Index: full text + vectors")]
+    search["Search"] --> index
+    chat["Chat question"] --> index
+    index --> results["Results and answers with sources"]
+  end
+  subgraph cloud["AI provider · only when you use it"]
+    llm["Claude or ChatGPT, with your API key"]
+  end
+  index -- "question + matching passages" --> llm
+  llm -- "answer" --> results
+  read -. "pictures, if you choose" .-> llm
+  llm -. "picture descriptions" .-> index
+```
+
 Adding, reading, indexing and searching documents happens **entirely on your computer** and
 works offline. Your documents, Fundus's copies of them, the search index, saved conversations
 and settings stay in the local data folder. Fundus has no account, no telemetry and no
