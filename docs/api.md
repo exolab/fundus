@@ -90,7 +90,7 @@ words in `snippet` happens client-side.
 | POST | `/api/documents/{id}/open` | – | `204`; opens the original in the OS default app |
 | GET | `/api/search` | `?q=<text>&limit=20` | `{ results: Hit[] }` (empty `q` → empty list) |
 | GET | `/api/settings` | – | `Settings` |
-| PUT | `/api/settings` | `{ provider?, model?, language?, answer_depth?, describe_pictures?, picture_model?, monthly_limit_usd? }` | `Settings` |
+| PUT | `/api/settings` | `{ provider?, model?, language?, answer_depth?, describe_pictures?, picture_model?, monthly_limit_usd?, sidebar_width? }` | `Settings` |
 | PUT | `/api/settings/key` | `{ provider: "anthropic" \| "openai", key: string }` | `{ ok: true }` or `400 { ok: false, code: AskErrorCode, error: string }` (key is checked against the provider before it is stored) |
 | DELETE | `/api/settings/key/{provider}` | – | `204` |
 | GET | `/api/models` | `?provider=anthropic\|openai` | `{ models: Array<{ id: string, name: string }> }` (needs a stored key; `400 {error}` otherwise) |
@@ -116,6 +116,8 @@ interface Settings {
   describe_pictures: "off" | "ask" | "always";    // default "ask"
   picture_model: string | null;                   // null → same as `model`
   monthly_limit_usd: number | null;               // stop Ask and picture descriptions once this month's spend reaches it
+  sidebar_width: number | null;                   // px, 200–800; null = default. The UI's random port makes
+                                                  // browser storage forget it between launches, so it lives here
 }
 ```
 

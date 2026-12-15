@@ -57,6 +57,7 @@ class SettingsUpdate(BaseModel):
     answer_depth: Literal["normal", "thorough"] | None = None
     describe_pictures: Literal["off", "ask", "always"] | None = None
     picture_model: str | None = Field(default=None, max_length=200)
+    sidebar_width: int | None = Field(default=None, ge=200, le=800)
 
 
 class PictureIds(BaseModel):
@@ -147,6 +148,7 @@ def create_app(
             "answer_depth": library.get_setting("answer_depth") or "normal",
             "describe_pictures": library.get_setting("describe_pictures") or "ask",
             "picture_model": library.get_setting("picture_model"),
+            "sidebar_width": int(width) if (width := library.get_setting("sidebar_width")) else None,
         }
 
     def monthly_limit() -> float | None:

@@ -198,6 +198,7 @@ def test_default_settings(client):
         "answer_depth": "normal",
         "describe_pictures": "ask",
         "picture_model": None,
+        "sidebar_width": None,
     }
 
 
@@ -659,3 +660,12 @@ def test_picture_estimate_describe_and_skip(client, ingestor, secrets, tmp_path)
         next(d for d in client.get("/api/documents").json() if d["id"] == doc_id)["pictures_status"]
         == "skipped"
     )
+
+
+def test_sidebar_width_is_remembered(client):
+    assert client.get("/api/settings").json()["sidebar_width"] is None
+
+    assert client.put("/api/settings", json={"sidebar_width": 340}).json()["sidebar_width"] == 340
+    assert client.get("/api/settings").json()["sidebar_width"] == 340
+    assert client.put("/api/settings", json={"sidebar_width": 50}).status_code == 422
+    assert client.put("/api/settings", json={"sidebar_width": None}).json()["sidebar_width"] is None
