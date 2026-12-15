@@ -85,6 +85,8 @@ words in `snippet` happens client-side.
 | GET | `/api/documents` | – | `Document[]`, newest first |
 | POST | `/api/documents` | multipart, field `files` (repeatable); optional field `paths` (repeatable, same order as `files`): the file's relative path inside a dropped folder, e.g. `Auto Unterlagen/Golf/Handbuch.pdf`; `.zip` and `.eml` files are unpacked | `{ results: UploadResult[] }`, see below |
 | DELETE | `/api/folders` | `?path=Auto Unterlagen/Golf` | `{ deleted: number }`: removes every document in that folder and its subfolders |
+| PATCH | `/api/documents/{id}` | `{ folder: string }` ("" = top level) | `Document`: the document moved to that folder |
+| POST | `/api/folders/move` | `{ path: string, to: string }` (`to` = the folder's new full path; renaming = same parent, new name) | `{ moved: number }`; `400` when `to` is inside `path` or either is empty. Moving into an existing folder merges them |
 | DELETE | `/api/documents/{id}` | – | `204` |
 | GET | `/api/documents/{id}/file` | `?token=` | the original file with its content type |
 | POST | `/api/documents/{id}/open` | – | `204`; opens the original in the OS default app |

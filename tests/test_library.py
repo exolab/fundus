@@ -284,3 +284,33 @@ def test_vector_cutoff_keeps_close_meaning_matches_without_keywords(library, emb
     )
 
     assert [h.filename for h in hits] == ["Golf.pdf"]
+
+
+def test_move_document_to_another_folder(library):
+    doc = library.add_document("a.pdf", "pdf", sha256="a", size=1, stored_name="a", folder="Alt")
+
+    assert library.move_document(doc.id, "Auto/Golf") is True
+
+    assert library.get_document(doc.id).folder == "Auto/Golf"
+    assert library.move_document(999, "x") is False
+
+
+def test_move_folder_with_subfolders_but_not_lookalikes(library):
+    ids = {}
+    for name, folder in [("a", "Auto"), ("b", "Auto/Golf"), ("c", "Autos"), ("d", "Ablage")]:
+        ids[name] = library.add_document(
+            f"{name}.pdf", "pdf", sha256=name, size=1, stored_name=name, folder=folder
+        ).id
+
+    assert library.move_folder("Auto", "Ablage/Fahrzeuge") == 2
+
+    folders = {library.get_document(i).folder for i in ids.values()}
+    assert folders == {"Ablage/Fahrzeuge", "Ablage/Fahrzeuge/Golf", "Autos", "Ablage"}
+
+
+def test_folder_cannot_move_into_itself(library):
+    library.add_document("a.pdf", "pdf", sha256="a", size=1, stored_name="a", folder="Auto")
+
+    with pytest.raises(ValueError):
+        library.move_folder("Auto", "Auto/Golf")
+    assert library.move_folder("Auto", "Auto") == 0

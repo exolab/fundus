@@ -324,6 +324,26 @@ class Library:
             )  # fmt: skip
         return self.get_document(cur.lastrowid)
 
+    def move_document(self, doc_id: int, folder: str) -> bool:
+        db = self._db()
+        with self._write_lock, db:
+            return db.execute("update documents set folder = ? where id = ?", (folder, doc_id)).rowcount > 0
+
+    def move_folder(self, source: str, target: str) -> int:
+        """Move or rename a folder: `target` is its new full path; subfolders come along."""
+        if target == source:
+            return 0
+        if target.startswith(source + "/"):
+            raise ValueError("a folder cannot move into itself")
+        escaped = source.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        db = self._db()
+        with self._write_lock, db:
+            return db.execute(
+                "update documents set folder = ? || substr(folder, ?) "
+                "where folder = ? or folder like ? escape '\\'",
+                (target, len(source) + 1, source, f"{escaped}/%"),
+            ).rowcount
+
     def documents_in_folder(self, folder: str) -> list[Document]:
         escaped = folder.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
         rows = (

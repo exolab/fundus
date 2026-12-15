@@ -669,3 +669,32 @@ def test_sidebar_width_is_remembered(client):
     assert client.get("/api/settings").json()["sidebar_width"] == 340
     assert client.put("/api/settings", json={"sidebar_width": 50}).status_code == 422
     assert client.put("/api/settings", json={"sidebar_width": None}).json()["sidebar_width"] is None
+
+
+def test_documents_and_folders_can_be_moved_and_renamed(client):
+    client.post(
+        "/api/documents",
+        files=[("files", ("a.txt", b"1")), ("files", ("b.txt", b"2")), ("files", ("c.txt", b"3"))],
+        data={"paths": ["Auto/a.txt", "Auto/Golf/b.txt", "c.txt"]},
+    )
+    doc_c = next(d for d in client.get("/api/documents").json() if d["filename"] == "c.txt")
+
+    moved = client.patch(
+        f"/api/documents/{doc_c['id']}", json={"folder": "Auto/../Belege"}
+    )  # ".." is dropped
+    assert moved.json()["folder"] == "Auto/Belege"
+    assert client.post("/api/folders/move", json={"path": "Auto", "to": "Fahrzeuge/VW"}).json() == {
+        "moved": 3
+    }
+    assert folders_of(client) == {
+        "a.txt": "Fahrzeuge/VW",
+        "b.txt": "Fahrzeuge/VW/Golf",
+        "c.txt": "Fahrzeuge/VW/Belege",
+    }
+
+    assert (
+        client.post("/api/folders/move", json={"path": "Fahrzeuge", "to": "Fahrzeuge/X"}).status_code == 400
+    )
+    assert client.post("/api/folders/move", json={"path": "", "to": "X"}).status_code == 400
+    assert client.patch("/api/documents/999", json={"folder": "x"}).status_code == 404
+    assert client.patch(f"/api/documents/{doc_c['id']}", json={"folder": ""}).json()["folder"] == ""

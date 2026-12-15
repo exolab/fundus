@@ -60,6 +60,15 @@ class SettingsUpdate(BaseModel):
     sidebar_width: int | None = Field(default=None, ge=200, le=800)
 
 
+class DocumentUpdate(BaseModel):
+    folder: str = Field(max_length=2000)
+
+
+class FolderMove(BaseModel):
+    path: str = Field(max_length=2000)
+    to: str = Field(max_length=2000)
+
+
 class PictureIds(BaseModel):
     ids: list[int] = Field(max_length=10_000)
 
@@ -226,6 +235,22 @@ def create_app(
             else:
                 results.append(await run_in_threadpool(submit, data, filename, folder))
         return {"results": results}
+
+    @app.patch("/api/documents/{doc_id}")
+    def update_document(doc_id: int, update: DocumentUpdate):
+        if not library.move_document(doc_id, clean_folder(update.folder)):
+            return JSONResponse({"error": "not found"}, status_code=404)
+        return library.get_document(doc_id).public()
+
+    @app.post("/api/folders/move")
+    def move_folder(move: FolderMove):
+        source, target = clean_folder(move.path), clean_folder(move.to)
+        if not source or not target:
+            return JSONResponse({"error": "path and to are required"}, status_code=400)
+        try:
+            return {"moved": library.move_folder(source, target)}
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
 
     @app.delete("/api/folders")
     def delete_folder(path: str):
