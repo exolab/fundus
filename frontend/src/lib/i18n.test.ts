@@ -39,3 +39,18 @@ describe("createT", () => {
     expect(Object.keys(dictionaries.de).sort()).toEqual(Object.keys(dictionaries.en).sort());
   });
 });
+
+describe("German uses informal address (du)", () => {
+  // Formal "Sie" and its possessive/dative forms. Capitalised "Sie"/"Ihr…" never appears in this app as
+  // plural "they/their" at the start of a sentence; if that ever becomes necessary, allow-list the key here.
+  const FORMAL = /\b(Sie|Ihnen|Ihr|Ihre|Ihren|Ihrem|Ihrer|Ihres)\b/;
+  const ALLOWED = new Set<string>([]);
+
+  it("has no formal address in any German string", async () => {
+    const { dictionaries } = await import("./i18n");
+    const offenders = Object.entries(dictionaries.de)
+      .filter(([key, text]) => !ALLOWED.has(key) && FORMAL.test(text))
+      .map(([key, text]) => `${key}: ${text}`);
+    expect(offenders).toEqual([]);
+  });
+});

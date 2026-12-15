@@ -92,9 +92,16 @@ export function pictureStatusLabel(doc: Doc, t: T, lang: Lang = "en"): string {
       return doc.pictures_cost_usd == null ? done : `${done} (${formatSpend(doc.pictures_cost_usd, lang)})`;
     }
     case "skipped":
-      return t("pictures.status.skipped", { pictures });
-    case "error":
-      return t("pictures.status.error", { pictures, reason: askErrorMessage(doc.pictures_error, t) });
+      // Stopped part-way: say how far it got, not "not described".
+      return doc.pictures_done > 0
+        ? t("pictures.status.partial", { done: doc.pictures_done, total: doc.pictures })
+        : t("pictures.status.skipped", { pictures });
+    case "error": {
+      const reason = askErrorMessage(doc.pictures_error, t);
+      return doc.pictures_done > 0
+        ? t("pictures.status.partialError", { done: doc.pictures_done, total: doc.pictures, reason })
+        : t("pictures.status.error", { pictures, reason });
+    }
     default:
       return pictures;
   }

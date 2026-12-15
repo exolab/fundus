@@ -64,7 +64,19 @@ export interface AppStatus {
   version: string;
   documents: number;
   chunks: number;
+  /** Documents queued or being read (not pictures). */
   busy: boolean;
+  pictures?: PictureProgress;
+}
+
+/** Over all documents whose pictures are queued or being described. */
+export interface PictureProgress {
+  active: boolean;
+  done: number;
+  total: number;
+  documents: number;
+  current: string | null;
+  cost_usd: number;
 }
 
 export type UploadError = "unsupported" | "encrypted" | "unreadable" | "too_large" | "empty_archive";

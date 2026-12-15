@@ -90,7 +90,7 @@ describe("pictureBanner", () => {
 
   it("asks in German with cost, model and where the pictures go", () => {
     const b = pictureBanner({ ids: [1, 2, 3], documents: 3, pictures: 14 }, estimate, de, "de");
-    expect(b.question).toBe("3 Dokumente enthalten 14 Bilder. Mit KI beschreiben, damit Sie auch nach Bildinhalten suchen können?");
+    expect(b.question).toBe("3 Dokumente enthalten 14 Bilder. Mit KI beschreiben, damit du auch nach Bildinhalten suchen kannst?");
     expect(norm(b.cost)).toBe("Ca. 0,21 $ mit Claude Opus 5.5 · Die Bilder werden dazu an Anthropic geschickt.");
   });
 
@@ -119,7 +119,7 @@ describe("pictureBanner", () => {
 
   it("explains that a key is needed when no AI service is connected", () => {
     const b = pictureBanner({ ids: [1], documents: 2, pictures: 5 }, null, de, "de");
-    expect(b.question).toBe("2 Dokumente enthalten 5 Bilder. Mit einem KI-Dienst könnten Sie auch nach Bildinhalten suchen.");
+    expect(b.question).toBe("2 Dokumente enthalten 5 Bilder. Mit einem KI-Dienst könntest du auch nach Bildinhalten suchen.");
     expect(b.cost).toMatch(/Schlüssel/);
   });
 });
@@ -146,6 +146,13 @@ describe("pictureStatusLabel", () => {
     const d = doc({ pictures: 14, pictures_status: "done", pictures_done: 14, pictures_cost_usd: 0.031 });
     expect(pictureStatusLabel(d, de, "de")).toBe("14 Bilder, mit KI beschrieben (3,1 Cent)");
     expect(pictureStatusLabel(d, en, "en")).toBe("14 pictures, described by AI (3.1 cents)");
+  });
+
+  it("says how many are described when a run was stopped or failed part-way", () => {
+    expect(pictureStatusLabel(doc({ pictures: 60, pictures_status: "skipped", pictures_done: 41 }), de)).toBe("41 von 60 Bildern beschrieben");
+    expect(pictureStatusLabel(doc({ pictures: 60, pictures_status: "skipped", pictures_done: 41 }), en)).toBe("41 of 60 pictures described");
+    const failed = pictureStatusLabel(doc({ pictures: 60, pictures_status: "error", pictures_done: 31, pictures_error: "budget" }), de);
+    expect(failed).toMatch(/^31 von 60 Bildern beschrieben: Das Monatslimit/);
   });
 
   it("explains a failed description with the localized error", () => {

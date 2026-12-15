@@ -5,6 +5,7 @@ import { EmptyState } from "./components/EmptyState";
 import { HistoryView } from "./components/HistoryView";
 import { Notices, type Notice } from "./components/Notices";
 import { PictureBanner } from "./components/PictureBanner";
+import { PictureProgressLine } from "./components/PictureProgressLine";
 import { QueryBar } from "./components/QueryBar";
 import { SearchResults } from "./components/SearchResults";
 import { SettingsDialog } from "./components/SettingsDialog";
@@ -19,6 +20,7 @@ import { batchUploads, collectDroppedFiles, type DroppedEntry, type FolderNode, 
 import { INTERNAL_DRAG_TYPE, folderMoveTarget, renameTarget, type DragItem } from "./lib/moves";
 import { MIN_SIDEBAR_WIDTH, effectiveSidebarWidth, maxSidebarWidth } from "./lib/sidebarWidth";
 import { plural, resolveLanguage } from "./lib/i18n";
+import { describingIds, finishNotice, needsFastPolling, startRun, trackRun, type PictureRun } from "./lib/pictureProgress";
 import { readSSE } from "./lib/sse";
 import { initToken } from "./lib/token";
 import { summarizeUpload } from "./lib/upload";
@@ -97,6 +99,11 @@ function Workspace({
   const [widthOverride, setWidthOverride] = useState<{ px: number | null } | undefined>(undefined);
   const [liveWidth, setLiveWidth] = useState<number | null>(null);
   const saveWidthTimer = useRef<number | undefined>(undefined);
+  const [stoppingPictures, setStoppingPictures] = useState(false);
+  // The picture run being watched: which documents belong to it and whether the user stopped it.
+  const pictureRun = useRef<PictureRun | null>(null);
+  const latest = useRef({ t, lang });
+  latest.current = { t, lang };
   const refresh = useRef<() => void>(() => {});
   const noticeSeq = useRef(0);
   const turnSeq = useRef(0);
@@ -154,16 +161,18 @@ function Workspace({
         setDocs(d);
         setStatus(s);
         setOffline(false);
-        const busy =
-          s.busy ||
-          d.some(
-            (x) =>
-              x.status === "queued" ||
-              x.status === "processing" ||
-              x.pictures_status === "queued" ||
-              x.pictures_status === "processing",
-          );
-        timer = window.setTimeout(tick, busy ? 1000 : 10000);
+        // Watch picture runs so their end is announced, also when they finish between two polls.
+        const before = pictureRun.current;
+        const tracked = trackRun(before, s, d);
+        pictureRun.current = tracked.run;
+        if (tracked.ended) {
+          setStoppingPictures(false);
+          if (tracked.ended.length) {
+            const n = finishNotice(tracked.ended, before?.stopped ?? false, latest.current.t, latest.current.lang);
+            notify(n.text, n.tone, n.tone !== "info");
+          }
+        }
+        timer = window.setTimeout(tick, needsFastPolling(s, d) || pictureRun.current ? 1000 : 10000);
       } catch (e) {
         if (stopped || (e instanceof ApiError && e.status === 401)) return;
         setOffline(true);
@@ -176,7 +185,23 @@ function Workspace({
       stopped = true;
       window.clearTimeout(timer);
     };
-  }, [api]);
+  }, [api, notify]);
+
+  const stopPictures = async () => {
+    const ids = describingIds(docs ?? []);
+    if (ids.length === 0) return;
+    setStoppingPictures(true);
+    pictureRun.current = { ...startRun(pictureRun.current, ids), stopped: true };
+    try {
+      await api.skipPictures(ids);
+    } catch (e) {
+      if (pictureRun.current) pictureRun.current.stopped = false;
+      setStoppingPictures(false);
+      if (!(e instanceof ApiError && e.status === 401)) notify(t("pictures.stop.failed"), "error");
+    } finally {
+      refresh.current();
+    }
+  };
 
   // ---- adding documents (files, folders, zips), in batches ----------------
   const addItems = useCallback(
@@ -494,7 +519,7 @@ function Workspace({
   const describeDoc = async (doc: Doc) => {
     try {
       await api.describePictures([doc.id]);
-      notify(plural(t, "pictures.queued", doc.pictures), "info");
+      pictureRun.current = startRun(pictureRun.current, [doc.id]);
     } catch (e) {
       const code = e instanceof ApiError ? e.code : undefined;
       if (code === "no_key" || code === "no_provider") setSettingsOpen(true);
@@ -616,6 +641,9 @@ function Workspace({
           busy={asking}
           historyActive={mode === "history"}
         />
+        {status?.pictures?.active && (
+          <PictureProgressLine progress={status.pictures} stopping={stoppingPictures} onStop={stopPictures} />
+        )}
         <Notices notices={allNotices} onDismiss={dismiss} />
         <PictureBanner
           docs={docs}
@@ -623,6 +651,9 @@ function Workspace({
           api={api}
           onSettings={() => setSettingsOpen(true)}
           onChanged={() => refresh.current()}
+          onDescribed={(ids) => {
+            pictureRun.current = startRun(pictureRun.current, ids);
+          }}
           notify={(text, tone) => notify(text, tone)}
         />
         {showTabs && (

@@ -112,7 +112,7 @@ describe("summarizeUpload — archive-level problems", () => {
   });
 
   it("asks the user to unpack a zip that is too large", () => {
-    expect(summarizeUpload([err("Big.zip", "too_large")], de)[0].text).toMatch(/zu groß.*Entpacken Sie/);
+    expect(summarizeUpload([err("Big.zip", "too_large")], de)[0].text).toMatch(/zu groß.*Entpacke es/);
     expect(summarizeUpload([err("Big.zip", "too_large")], en)[0].text).toMatch(/too big.*[Uu]npack/);
   });
 
@@ -127,7 +127,7 @@ describe("summarizeUpload — single files", () => {
     const r = [added("ok.pdf"), dup("Anleitung.pdf"), err("film.mov", "unsupported")];
     const notices = summarizeUpload(r, de);
     expect(notices).toEqual([
-      { text: "„Anleitung.pdf“ ist bereits in Ihren Dokumenten.", tone: "info" },
+      { text: "„Anleitung.pdf“ ist schon in deinen Dokumenten.", tone: "info" },
       { text: expect.stringMatching(/^„film\.mov“ kann Fundus nicht lesen\./), tone: "warn" },
     ]);
   });

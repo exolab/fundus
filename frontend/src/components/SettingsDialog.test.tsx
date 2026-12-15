@@ -90,7 +90,7 @@ describe("SettingsDialog — costs", () => {
     expect(input.value).toBe("10");
     fireEvent.change(input, { target: { value: "abc" } });
     fireEvent.click(screen.getByRole("button", { name: "Limit speichern" }));
-    expect(screen.getByText(/Bitte geben Sie einen Betrag/)).toBeInTheDocument();
+    expect(screen.getByText(/Bitte gib einen Betrag/)).toBeInTheDocument();
     fireEvent.change(input, { target: { value: "7,50" } });
     fireEvent.click(screen.getByRole("button", { name: "Limit speichern" }));
     await waitFor(() => expect(api.updateSettings).toHaveBeenCalledWith({ monthly_limit_usd: 7.5 }));

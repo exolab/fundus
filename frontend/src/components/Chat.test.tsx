@@ -5,11 +5,12 @@ import { Chat } from "./Chat";
 
 const source = {
   chunk_id: 1, document_id: 9, filename: "Handbuch.pdf", kind: "pdf" as const, page: 3, location: "",
-  snippet: "s", text: "t", score: 1, origin: "picture" as const, n: 1,
+  snippet: "Radmuttern lösen", text: "t", score: 1, origin: "picture" as const, n: 1,
 };
+const uncited = { ...source, n: 2, chunk_id: 2, document_id: 10, filename: "Nicht zitiert.pdf", page: 7, origin: "text" as const };
 
 const turns: ChatTurn[] = [
-  { id: 1, question: "Wie wechsle ich Reifen?", answer: "So [1].", sources: [source], status: "done",
+  { id: 1, question: "Wie wechsle ich Reifen?", answer: "So [1].", sources: [source, uncited], status: "done",
     usage: { input_tokens: 1, output_tokens: 1, cost_usd: 0.028, estimated: true, model: "m" } },
   { id: 2, question: "Noch was?", answer: "", sources: [], status: "error", error: "budget" },
 ];
@@ -68,9 +69,18 @@ describe("Chat", () => {
     expect(props.onSend).toHaveBeenCalledWith("Und dann?");
   });
 
-  it("tags sources that come from AI picture descriptions", () => {
-    renderChat(5);
+  it("sums up the cited sources in one quiet line, details on request", () => {
+    const props = renderChat(5);
+    const line = screen.getByText("Quellen:").parentElement!;
+    expect(line).toHaveTextContent("Handbuch.pdf");
+    expect(line).toHaveTextContent("S. 3");
+    expect(screen.queryByText("KI-Bildbeschreibung")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Seite 3 von Handbuch.pdf öffnen" }));
+    expect(props.onOpenSource).toHaveBeenCalledWith(expect.objectContaining({ n: 1 }), "Wie wechsle ich Reifen?");
+    fireEvent.click(screen.getByRole("button", { name: "Details" }));
     expect(screen.getByText("KI-Bildbeschreibung")).toBeInTheDocument();
+    expect(screen.getByText("Radmuttern lösen")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Details ausblenden" })).toHaveAttribute("aria-expanded", "true");
   });
 });
 
@@ -86,5 +96,29 @@ describe("Chat — stopped answer", () => {
     expect(screen.getByText("Erster Teil")).toBeInTheDocument();
     expect(screen.getByText("Angehalten.")).toBeInTheDocument();
     expect(screen.queryByText(/gekostet/)).toBeNull();
+  });
+});
+
+describe("Chat — only cited sources", () => {
+  const base = { title: null, conversationId: 5, busy: false, onSend: vi.fn(), onStop: vi.fn(), onOpenSource: vi.fn(), onNew: vi.fn(), onSettings: vi.fn(), onExport: vi.fn() };
+
+  it("leaves out passages the answer does not cite", () => {
+    render(
+      <I18nProvider lang="de">
+        <Chat {...base} turns={turns} />
+      </I18nProvider>,
+    );
+    expect(screen.queryByText(/Nicht zitiert\.pdf/)).toBeNull();
+  });
+
+  it("says quietly when an answer cites nothing", () => {
+    const none: ChatTurn[] = [{ id: 3, question: "Hallo?", answer: "Dazu steht nichts in deinen Dokumenten.", sources: [source], status: "done" }];
+    render(
+      <I18nProvider lang="de">
+        <Chat {...base} turns={none} />
+      </I18nProvider>,
+    );
+    expect(screen.getByText("Keine Quelle zitiert.")).toBeInTheDocument();
+    expect(screen.queryByText("Quellen:")).toBeNull();
   });
 });

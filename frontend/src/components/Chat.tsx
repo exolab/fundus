@@ -1,14 +1,15 @@
-import { useEffect, useRef } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { useLang, useT } from "../i18n-context";
 import { exportMessageIndex } from "../lib/conversations";
 import { answerCostLine } from "../lib/costs";
 import { askErrorMessage, SETTINGS_ERROR_CODES } from "../lib/errors";
 import { locationLabel } from "../lib/labels";
 import { isNearBottom } from "../lib/scroll";
+import { citedSources, groupSources } from "../lib/sources";
 import type { ChatTurn, Source } from "../lib/types";
 import { AnswerText } from "./AnswerText";
 import { Composer } from "./Composer";
-import { KindBadge } from "./KindBadge";
+import { KindIcon } from "./KindIcon";
 import { OriginTag } from "./OriginTag";
 
 interface Props {
@@ -80,7 +81,6 @@ export function Chat(props: Props) {
           const source = turn.sources.find((s) => s.n === n);
           if (source) onOpenSource(source, turn.question);
         };
-        const showSources = turn.sources.length > 0 && (turn.answer.length > 0 || turn.status === "done");
         const cost = turn.status === "done" ? answerCostLine(turn.usage, t, lang) : "";
         const canExport = conversationId != null && exportMessageIndex(turns, turn.id) != null;
         return (
@@ -112,41 +112,23 @@ export function Chat(props: Props) {
                   )}
                 </div>
               )}
-              {showSources && (
-                <div className="sources">
-                  <h3>{t("chat.sources")}</h3>
-                  <ol>
-                    {turn.sources.map((s) => {
-                      const label = locationLabel(s, t);
-                      return (
-                        <li key={s.n}>
-                          <button type="button" className="source" onClick={() => open(s.n)}>
-                            <span className="cite" aria-hidden="true">
-                              {s.n}
-                            </span>
-                            <KindBadge kind={s.kind} />
-                            <span className="source-file">{s.filename}</span>
-                            <OriginTag origin={s.origin} />
-                            {label && <span className="tab">{label}</span>}
-                          </button>
-                        </li>
-                      );
-                    })}
-                  </ol>
-                </div>
-              )}
-              {(cost || canExport) && (
-                <div className="turn-foot">
-                  {cost && <span className="turn-cost">{cost}</span>}
-                  {canExport && (
-                    <button
-                      type="button"
-                      className="btn btn-quiet btn-small"
-                      onClick={() => onExport(turn.id)}
-                      disabled={exporting}
-                    >
-                      {t("export.answer")}
-                    </button>
+              {(turn.answer || cost || canExport) && turn.status !== "error" && (
+                <div className="turn-meta">
+                  <TurnSources turn={turn} onOpen={(s) => onOpenSource(s, turn.question)} />
+                  {(cost || canExport) && (
+                    <div className="turn-foot">
+                      {cost && <span className="turn-cost">{cost}</span>}
+                      {canExport && (
+                        <button
+                          type="button"
+                          className="btn btn-quiet btn-small"
+                          onClick={() => onExport(turn.id)}
+                          disabled={exporting}
+                        >
+                          {t("export.answer")}
+                        </button>
+                      )}
+                    </div>
                   )}
                 </div>
               )}
@@ -164,5 +146,79 @@ export function Chat(props: Props) {
         onStop={onStop}
       />
     </section>
+  );
+}
+
+/** One quiet line of the sources an answer cites, grouped by document; details on request. */
+function TurnSources({ turn, onOpen }: { turn: ChatTurn; onOpen: (source: Source) => void }) {
+  const t = useT();
+  const [open, setOpen] = useState(false);
+  const cited = citedSources(turn.answer, turn.sources);
+  if (cited.length === 0) {
+    return turn.status === "done" ? <p className="sources-none">{t("sources.none")}</p> : null;
+  }
+  const groups = groupSources(cited);
+  return (
+    <>
+      <div className="turn-sources">
+        <span className="sources-label">{t("sources.label")}</span>
+        {groups.map((g, i) => (
+          <span key={g.document_id} className="source-group">
+            {i > 0 && (
+              <span className="sources-sep" aria-hidden="true">
+                ·
+              </span>
+            )}
+            <button type="button" className="source-doc" onClick={() => onOpen(g.sources[0])} title={g.filename}>
+              <KindIcon kind={g.kind} />
+              <span className="source-doc-name">{g.filename}</span>
+            </button>
+            {g.pages.length > 0 && (g.kind === "pdf" || g.kind === "pptx") && (
+              <span className="source-pages">
+                ({t(g.kind === "pdf" ? "sources.pagePrefix" : "sources.slidePrefix")}{" "}
+                {g.pages.map((p, j) => (
+                  <Fragment key={p}>
+                    {j > 0 && ", "}
+                    <button
+                      type="button"
+                      className="source-page"
+                      aria-label={t("sources.openPage", { page: p, name: g.filename })}
+                      onClick={() => onOpen(g.sources.find((s) => s.page === p) ?? g.sources[0])}
+                    >
+                      {p}
+                    </button>
+                  </Fragment>
+                ))}
+                )
+              </span>
+            )}
+          </span>
+        ))}
+        <button type="button" className="link-btn sources-toggle" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+          {open ? t("sources.details.hide") : t("sources.details")}
+        </button>
+      </div>
+      {open && (
+        <ol className="source-details">
+          {cited.map((s) => {
+            const label = locationLabel(s, t);
+            return (
+              <li key={s.n}>
+                <button type="button" className="source-detail" onClick={() => onOpen(s)}>
+                  <span className="cite" aria-hidden="true">
+                    {s.n}
+                  </span>
+                  <KindIcon kind={s.kind} />
+                  <span className="source-detail-file">{s.filename}</span>
+                  {label && <span className="source-detail-loc">{label}</span>}
+                  <OriginTag origin={s.origin} />
+                </button>
+                {s.snippet && <p className="source-snippet">{s.snippet}</p>}
+              </li>
+            );
+          })}
+        </ol>
+      )}
+    </>
   );
 }

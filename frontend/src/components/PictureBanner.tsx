@@ -2,7 +2,6 @@ import { useEffect, useMemo, useState } from "react";
 import { useLang, useT } from "../i18n-context";
 import { ApiError } from "../lib/api";
 import { askErrorMessage } from "../lib/errors";
-import { plural } from "../lib/i18n";
 import { pendingPictures, pictureBanner } from "../lib/pictures";
 import type { Doc, PictureEstimate, Settings } from "../lib/types";
 import type { Notice } from "./Notices";
@@ -19,11 +18,13 @@ interface Props {
   api: PictureApi;
   onSettings: () => void;
   onChanged: () => void;
+  /** The documents whose pictures were just sent to be described. */
+  onDescribed?: (ids: number[]) => void;
   notify: (text: string, tone: Notice["tone"]) => void;
 }
 
 /** Calm question after reading: describe the new pictures with AI (costs money) or not. */
-export function PictureBanner({ docs, settings, api, onSettings, onChanged, notify }: Props) {
+export function PictureBanner({ docs, settings, api, onSettings, onChanged, onDescribed, notify }: Props) {
   const t = useT();
   const lang = useLang();
   const pending = useMemo(() => pendingPictures(docs ?? []), [docs]);
@@ -70,8 +71,8 @@ export function PictureBanner({ docs, settings, api, onSettings, onChanged, noti
     run(async () => {
       try {
         await api.describePictures(pending.ids);
-        // `queued` counts documents; the message is about pictures.
-        notify(plural(t, "pictures.queued", pending.pictures), "info");
+        // The progress line takes over from here; no extra notice.
+        onDescribed?.(pending.ids);
       } catch (e) {
         const code = e instanceof ApiError ? e.code : undefined;
         if (code === "no_key" || code === "no_provider") onSettings();

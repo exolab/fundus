@@ -44,7 +44,8 @@ describe("PictureBanner", () => {
     fireEvent.click(screen.getByRole("button", { name: "Beschreiben" }));
     await waitFor(() => expect(api.describePictures).toHaveBeenCalledWith([1, 2]));
     await waitFor(() => expect(onChanged).toHaveBeenCalled());
-    expect(notify).toHaveBeenCalledWith("14 Bilder werden beschrieben.", "info");
+    // the progress line shows that pictures are being described; no extra notice
+    expect(notify).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Nicht jetzt" }));
     await waitFor(() => expect(api.skipPictures).toHaveBeenCalledWith([1, 2]));
   });
@@ -57,7 +58,7 @@ describe("PictureBanner", () => {
 
   it("explains that a key is needed when no AI service is connected", () => {
     const { api, onSettings } = setup(false);
-    expect(screen.getByText(/Mit einem KI-Dienst könnten Sie auch nach Bildinhalten suchen/)).toBeInTheDocument();
+    expect(screen.getByText(/Mit einem KI-Dienst könntest du auch nach Bildinhalten suchen/)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Beschreiben" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Einstellungen öffnen" }));
     expect(onSettings).toHaveBeenCalled();
