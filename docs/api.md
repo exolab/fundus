@@ -99,7 +99,7 @@ words in `snippet` happens client-side.
 | GET | `/api/conversations/{id}` | – | `Conversation` |
 | DELETE | `/api/conversations/{id}` | – | `204` |
 | DELETE | `/api/conversations` | – | `204` (deletes all) |
-| POST | `/api/conversations/{id}/export` | `{ message?: number }` (index of an assistant message in `messages`; omit for the whole conversation) | `{ filename: string, path: string }`: a PDF saved to the user's Downloads folder and opened in the default PDF viewer |
+| POST | `/api/conversations/{id}/export` | `{ message?: number, language?: "de" \| "en" }` (index of an assistant message in `messages`, omit for the whole conversation; `language` = the UI's current language for headings) | `{ filename: string, path: string }`: a PDF saved to the user's Downloads folder and opened in the default PDF viewer |
 | GET | `/api/costs` | – | `Costs` |
 | GET | `/api/pictures/estimate` | `?ids=1,2,3` | `{ pictures: number, cost_usd: number \| null, model: string, provider: string \| null }` (`cost_usd` null when the price is unknown) |
 | POST | `/api/pictures/describe` | `{ ids: number[] }` | `{ queued: number }`, or `400 { code: "no_provider" \| "no_key" }` |

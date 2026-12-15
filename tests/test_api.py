@@ -50,6 +50,7 @@ def make_client(library, ingestor, embedder, secrets, opened, static, tmp_path):
             static_dir=static,
             open_file=opened.append,
             scratch_dir=tmp_path / "scratch",
+            downloads_dir=tmp_path / "Downloads",
         )
         headers = {"X-Fundus-Token": TOKEN} if token_header else {}
         return TestClient(app, base_url=base_url, headers=headers)
@@ -563,3 +564,25 @@ def test_answer_depth_controls_how_many_passages_are_read(client, library, secre
 
     assert limits == [12, 30]
     assert client.put("/api/settings", json={"answer_depth": "deep"}).status_code == 422
+
+
+# -- export --------------------------------------------------------------------------------------
+
+
+def test_answer_can_be_exported_as_pdf(make_client, secrets, opened, tmp_path, monkeypatch):
+    client = make_client()
+    configure_claude(client, secrets)
+    answer_with(monkeypatch, "Radmuttern lösen.")
+    conversation_id = sse(client.post("/api/ask", json={"question": "Reifen?"}))[-1][1]["conversation_id"]
+
+    response = client.post(
+        f"/api/conversations/{conversation_id}/export", json={"message": 1, "language": "de"}
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["filename"] == "Reifen.pdf"
+    assert opened and opened[-1].name == "Reifen.pdf"
+    assert opened[-1].read_bytes().startswith(b"%PDF")
+    assert client.post(f"/api/conversations/{conversation_id}/export", json={"message": 0}).status_code == 400
+    assert client.post("/api/conversations/999/export", json={}).status_code == 404

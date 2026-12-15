@@ -18,6 +18,7 @@ from fastapi import FastAPI, File, Form, Query, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+from platformdirs import user_downloads_dir
 from pydantic import BaseModel, Field
 
 from . import __version__, llm
@@ -53,6 +54,11 @@ class SettingsUpdate(BaseModel):
 class KeyUpdate(BaseModel):
     provider: Literal["anthropic", "openai"]
     key: str = Field(min_length=1, max_length=500)
+
+
+class ExportRequest(BaseModel):
+    message: int | None = None
+    language: Literal["de", "en"] | None = None
 
 
 class AskRequest(BaseModel):
@@ -98,6 +104,7 @@ def create_app(
     static_dir: Path | None,
     scratch_dir: Path,
     open_file: Callable[[Path], None] = open_with_os,
+    downloads_dir: Path | None = None,
 ) -> FastAPI:
     # Python's mimetypes reads the Windows registry, which sometimes maps .js to text/plain;
     # WebView2 then refuses to run the UI's scripts.
@@ -393,6 +400,25 @@ def create_app(
     def delete_all_conversations():
         library.delete_all_conversations()
         return Response(status_code=204)
+
+    @app.post("/api/conversations/{conversation_id}/export")
+    def export(conversation_id: int, request: ExportRequest | None = None):
+        from .export import conversation_pdf
+
+        request = request or ExportRequest()
+        found = library.get_conversation(conversation_id)
+        if found is None:
+            return JSONResponse({"error": "not found"}, status_code=404)
+        index = request.message
+        if index is not None and not (
+            0 <= index < len(found["messages"]) and found["messages"][index]["role"] == "assistant"
+        ):
+            return JSONResponse({"error": "message must be an answer in this conversation"}, status_code=400)
+        language = request.language or ("en" if library.get_setting("language") == "en" else "de")
+        target = downloads_dir or Path(user_downloads_dir())
+        path = conversation_pdf(found, index, target, language=language)
+        open_file(path)
+        return {"filename": path.name, "path": str(path)}
 
     # -- UI ----------------------------------------------------------------------------------------
 
