@@ -113,6 +113,7 @@ def test_upload_queues_documents_and_flags_duplicates_and_unsupported(client, ma
     assert first["document"]["status"] == "queued"
     assert set(first["document"]) == {
         "id", "filename", "kind", "size", "pages", "status", "progress", "error", "chunks", "added_at",
+        "folder", "pictures", "pictures_status", "pictures_done", "pictures_error", "pictures_cost_usd",
     }  # fmt: skip
     assert duplicate == {"filename": "Golf Kopie.pdf", "document": first["document"], "duplicate": True}
     assert unsupported == {"filename": "setup.exe", "error": "unsupported"}
@@ -141,7 +142,9 @@ def test_search_returns_hits(client, ingestor, make_pdf):
     assert hits[0]["page"] == 1
     assert set(hits[0]) == {
         "chunk_id", "document_id", "filename", "kind", "page", "location", "snippet", "text", "score",
+        "origin",
     }  # fmt: skip
+    assert hits[0]["origin"] == "text"
     assert client.get("/api/search", params={"q": "  "}).json() == {"results": []}
 
 
@@ -361,3 +364,72 @@ def test_damaged_zip_is_reported_once(client):
         {"filename": "Auto.zip", "error": "unreadable"}
     ]
     assert client.get("/api/documents").json() == []
+
+
+def folders_of(client):
+    return {d["filename"]: d["folder"] for d in client.get("/api/documents").json()}
+
+
+def test_files_from_a_dropped_folder_keep_their_folder(client):
+    response = client.post(
+        "/api/documents",
+        files=[
+            ("files", ("Handbuch.txt", b"Reifen")),
+            ("files", ("Notiz.txt", b"Werkstatt")),
+            ("files", ("lose.txt", b"x")),
+        ],
+        data={"paths": ["Auto Unterlagen/Golf/Handbuch.txt", "Auto Unterlagen/Notiz.txt", "lose.txt"]},
+    )
+
+    assert response.status_code == 200
+    assert folders_of(client) == {
+        "Handbuch.txt": "Auto Unterlagen/Golf",
+        "Notiz.txt": "Auto Unterlagen",
+        "lose.txt": "",
+    }
+
+
+def test_zip_contents_go_into_a_folder_named_after_the_zip(client):
+    data = zip_bytes({"Golf/Handbuch.txt": b"Reifen", "Notiz.txt": b"Werkstatt"})
+
+    client.post("/api/documents", files=[("files", ("Auto.zip", data))], data={"paths": ["Ablage/Auto.zip"]})
+
+    assert folders_of(client) == {"Handbuch.txt": "Ablage/Auto/Golf", "Notiz.txt": "Ablage/Auto"}
+
+
+def test_folder_paths_cannot_escape_or_smuggle_control_characters(client):
+    client.post(
+        "/api/documents", files=[("files", ("a.txt", b"x"))], data={"paths": ["../../etc/./\x00böse/a.txt"]}
+    )
+
+    assert folders_of(client) == {"a.txt": "etc/böse"}
+
+
+def test_uploaded_email_and_its_attachments(client):
+    from email.message import EmailMessage
+
+    msg = EmailMessage()
+    msg["Subject"] = "Termin Inspektion"
+    msg.set_content("Ihr Termin ist am 12. März.")
+    msg.add_attachment(b"Rechnung 389,50", maintype="text", subtype="plain", filename="Rechnung.txt")
+
+    results = upload(client, ("Termin.eml", bytes(msg))).json()["results"]
+
+    assert [(r["filename"], r.get("archive"), r.get("error")) for r in results] == [
+        ("Termin.eml", None, None),
+        ("Rechnung.txt", "Termin.eml", None),
+    ]
+    assert folders_of(client) == {"Termin.eml": "", "Rechnung.txt": "Termin"}
+
+
+def test_delete_folder_removes_its_documents_and_subfolders(client):
+    client.post(
+        "/api/documents",
+        files=[("files", ("a.txt", b"1")), ("files", ("b.txt", b"2")), ("files", ("c.txt", b"3"))],
+        data={"paths": ["Auto/a.txt", "Auto/Golf/b.txt", "Autos/c.txt"]},
+    )
+
+    response = client.delete("/api/folders", params={"path": "Auto"})
+
+    assert response.json() == {"deleted": 2}
+    assert folders_of(client) == {"c.txt": "Autos"}

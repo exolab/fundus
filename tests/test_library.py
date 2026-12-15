@@ -206,3 +206,58 @@ def test_search_stem_trims_endings(word, stem):
     from fundus.library import search_stem
 
     assert search_stem(word) == stem
+
+
+OLD_SCHEMA = """
+create table meta (key text primary key, value text);
+create table documents (
+    id integer primary key, filename text not null, kind text not null, sha256 text not null unique,
+    size integer not null, stored_name text not null, pages integer, status text not null default 'queued',
+    progress real not null default 0, error text, chunk_count integer not null default 0,
+    added_at text not null
+);
+create table chunks (
+    id integer primary key, document_id integer not null references documents(id) on delete cascade,
+    ord integer not null, page integer, location text not null default '', text text not null
+);
+insert into meta values ('embed_model', 'hash-test:64');
+insert into documents (filename, kind, sha256, size, stored_name, status, chunk_count, added_at)
+    values ('Alt.pdf', 'pdf', 'old', 10, 'old.pdf', 'ready', 1, '2026-12-15T10:00:00+00:00');
+insert into chunks (document_id, ord, page, text) values (1, 0, 1, 'Radmuttern lösen');
+"""
+
+
+def test_existing_library_is_upgraded_in_place(tmp_path, embedder):
+    import sqlite3
+
+    db = sqlite3.connect(tmp_path / "f.db")
+    db.executescript(OLD_SCHEMA)
+    db.close()
+
+    lib = Library(tmp_path / "f.db", embedder_name=embedder.name, dim=embedder.dim)
+
+    [doc] = lib.list_documents()
+    assert (doc.filename, doc.status, doc.chunks, doc.folder) == ("Alt.pdf", "ready", 1, "")
+    assert (doc.pictures, doc.pictures_status, doc.pictures_done, doc.pictures_error) == (0, "none", 0, None)
+    columns = {r[1] for r in lib._db().execute("pragma table_info(chunks)")}
+    assert "origin" in columns
+    lib.close()
+
+
+def test_documents_remember_their_folder(library):
+    doc = library.add_document(
+        "Handbuch.pdf", "pdf", sha256="a", size=1, stored_name="a.pdf", folder="Auto/Golf"
+    )
+
+    assert library.get_document(doc.id).folder == "Auto/Golf"
+    assert library.get_document(doc.id).public()["folder"] == "Auto/Golf"
+
+
+def test_folder_listing_includes_subfolders_but_not_lookalikes(library):
+    ids = {}
+    for name, folder in [("a", "Auto"), ("b", "Auto/Golf"), ("c", "Autos"), ("d", "")]:
+        ids[name] = library.add_document(
+            f"{name}.pdf", "pdf", sha256=name, size=1, stored_name=name, folder=folder
+        ).id
+
+    assert sorted(d.id for d in library.documents_in_folder("Auto")) == sorted([ids["a"], ids["b"]])

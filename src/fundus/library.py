@@ -39,23 +39,20 @@ class Document:
     added_at: str
     sha256: str
     stored_name: str
+    folder: str = ""
+    pictures: int = 0
+    pictures_status: str = "none"
+    pictures_done: int = 0
+    pictures_error: str | None = None
+    pictures_cost_usd: float | None = None
+
+    PUBLIC = (
+        "id", "filename", "kind", "size", "pages", "status", "progress", "error", "chunks", "added_at",
+        "folder", "pictures", "pictures_status", "pictures_done", "pictures_error", "pictures_cost_usd",
+    )  # fmt: skip
 
     def public(self) -> dict:
-        return {
-            k: getattr(self, k)
-            for k in (
-                "id",
-                "filename",
-                "kind",
-                "size",
-                "pages",
-                "status",
-                "progress",
-                "error",
-                "chunks",
-                "added_at",
-            )
-        }
+        return {k: getattr(self, k) for k in self.PUBLIC}
 
 
 @dataclass
@@ -69,6 +66,7 @@ class Hit:
     snippet: str
     text: str
     score: float
+    origin: str = "text"
 
 
 SCHEMA = """
@@ -85,7 +83,13 @@ create table if not exists documents (
     progress real not null default 0,
     error text,
     chunk_count integer not null default 0,
-    added_at text not null
+    added_at text not null,
+    folder text not null default '',
+    pictures integer not null default 0,
+    pictures_status text not null default 'none',
+    pictures_done integer not null default 0,
+    pictures_error text,
+    pictures_cost_usd real
 );
 create table if not exists chunks (
     id integer primary key,
@@ -93,15 +97,28 @@ create table if not exists chunks (
     ord integer not null,
     page integer,
     location text not null default '',
-    text text not null
+    text text not null,
+    origin text not null default 'text'
 );
 create index if not exists chunks_by_document on chunks(document_id);
 create virtual table if not exists chunks_fts using fts5(text, tokenize='trigram remove_diacritics 1');
 """
 
 DOC_COLUMNS = (
-    "id, filename, kind, size, pages, status, progress, error, chunk_count, added_at, sha256, stored_name"
+    "id, filename, kind, size, pages, status, progress, error, chunk_count, added_at, sha256, stored_name, "
+    "folder, pictures, pictures_status, pictures_done, pictures_error, pictures_cost_usd"
 )
+
+# Columns added after the first release: (table, column, definition). Existing libraries get them on open.
+MIGRATIONS = [
+    ("documents", "folder", "text not null default ''"),
+    ("documents", "pictures", "integer not null default 0"),
+    ("documents", "pictures_status", "text not null default 'none'"),
+    ("documents", "pictures_done", "integer not null default 0"),
+    ("documents", "pictures_error", "text"),
+    ("documents", "pictures_cost_usd", "real"),
+    ("chunks", "origin", "text not null default 'text'"),
+]
 
 
 def query_terms(query: str) -> list[str]:
@@ -153,6 +170,7 @@ class Library:
         self._write_lock = threading.Lock()
         db = self._db()
         db.executescript(SCHEMA)
+        self._migrate()
         self._ensure_vector_index()
 
     # -- connections -------------------------------------------------------------------------------
@@ -179,6 +197,14 @@ class Library:
                 conn.close()
             self._connections.clear()
         self._local = threading.local()
+
+    def _migrate(self):
+        db = self._db()
+        with self._write_lock, db:
+            for table, column, definition in MIGRATIONS:
+                existing = {row[1] for row in db.execute(f"pragma table_info({table})")}
+                if column not in existing:
+                    db.execute(f"alter table {table} add column {column} {definition}")
 
     def _ensure_vector_index(self):
         db = self._db()
@@ -226,15 +252,32 @@ class Library:
         values["chunks"] = values.pop("chunk_count")
         return Document(**values)
 
-    def add_document(self, filename: str, kind: str, sha256: str, size: int, stored_name: str) -> Document:
+    def add_document(
+        self, filename: str, kind: str, sha256: str, size: int, stored_name: str, folder: str = ""
+    ) -> Document:
         db = self._db()
         with self._write_lock, db:
             cur = db.execute(
-                "insert into documents(filename, kind, sha256, size, stored_name, added_at) "
-                "values (?,?,?,?,?,?)",
-                (filename, kind, sha256, size, stored_name, datetime.now(UTC).isoformat(timespec="seconds")),
-            )
+                "insert into documents(filename, kind, sha256, size, stored_name, added_at, folder) "
+                "values (?,?,?,?,?,?,?)",
+                (
+                    filename, kind, sha256, size, stored_name,
+                    datetime.now(UTC).isoformat(timespec="seconds"), folder,
+                ),
+            )  # fmt: skip
         return self.get_document(cur.lastrowid)
+
+    def documents_in_folder(self, folder: str) -> list[Document]:
+        escaped = folder.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        rows = (
+            self._db()
+            .execute(
+                f"select {DOC_COLUMNS} from documents where folder = ? or folder like ? escape '\\'",
+                (folder, f"{escaped}/%"),
+            )
+            .fetchall()
+        )
+        return [self._document(r) for r in rows]
 
     def get_document(self, doc_id: int) -> Document | None:
         row = self._db().execute(f"select {DOC_COLUMNS} from documents where id = ?", (doc_id,)).fetchone()
@@ -286,30 +329,41 @@ class Library:
                 "update documents set status = 'queued', progress = 0 where status = 'processing'"
             ).rowcount
 
-    def _delete_chunks(self, db, doc_id: int):
-        ids = [r[0] for r in db.execute("select id from chunks where document_id = ?", (doc_id,))]
+    def _delete_chunks(self, db, doc_id: int, origin: str | None = None):
+        where, params = "document_id = ?", [doc_id]
+        if origin is not None:
+            where, params = where + " and origin = ?", [doc_id, origin]
+        ids = [r[0] for r in db.execute(f"select id from chunks where {where}", params)]
         for chunk_id in ids:
             db.execute("delete from chunks_fts where rowid = ?", (chunk_id,))
             db.execute("delete from vec_chunks where rowid = ?", (chunk_id,))
-        db.execute("delete from chunks where document_id = ?", (doc_id,))
+        db.execute(f"delete from chunks where {where}", params)
 
-    def replace_chunks(self, doc_id: int, chunks: list, vectors: np.ndarray):
+    def replace_chunks(self, doc_id: int, chunks: list, vectors: np.ndarray, origin: str = "text"):
+        """Replace this document's passages of one origin (text or picture), keeping the others."""
         if len(chunks) != len(vectors):
             raise ValueError("one vector per chunk expected")
         db = self._db()
         with self._write_lock, db:
-            self._delete_chunks(db, doc_id)
-            for ord_, (chunk, vector) in enumerate(zip(chunks, vectors, strict=True)):
+            self._delete_chunks(db, doc_id, origin)
+            start = db.execute(
+                "select coalesce(max(ord) + 1, 0) from chunks where document_id = ?", (doc_id,)
+            ).fetchone()[0]
+            for ord_, (chunk, vector) in enumerate(zip(chunks, vectors, strict=True), start=start):
                 cur = db.execute(
-                    "insert into chunks(document_id, ord, page, location, text) values (?,?,?,?,?)",
-                    (doc_id, ord_, chunk.page, chunk.location, chunk.text),
+                    "insert into chunks(document_id, ord, page, location, text, origin) values (?,?,?,?,?,?)",
+                    (doc_id, ord_, chunk.page, chunk.location, chunk.text, origin),
                 )
                 db.execute("insert into chunks_fts(rowid, text) values (?, ?)", (cur.lastrowid, chunk.text))
                 db.execute(
                     "insert into vec_chunks(rowid, embedding) values (?, ?)",
                     (cur.lastrowid, sqlite_vec.serialize_float32(np.asarray(vector, dtype=np.float32))),
                 )
-            db.execute("update documents set chunk_count = ? where id = ?", (len(chunks), doc_id))
+            db.execute(
+                "update documents set chunk_count = (select count(*) from chunks where document_id = ?) "
+                "where id = ?",
+                (doc_id, doc_id),
+            )
 
     def delete_document(self, doc_id: int) -> Document | None:
         doc = self.get_document(doc_id)
@@ -359,7 +413,7 @@ class Library:
             return []
         placeholders = ",".join("?" * len(best))
         rows = db.execute(
-            "select c.id, c.document_id, c.page, c.location, c.text, d.filename, d.kind "
+            "select c.id, c.document_id, c.page, c.location, c.text, c.origin, d.filename, d.kind "
             f"from chunks c join documents d on d.id = c.document_id where c.id in ({placeholders})",
             [chunk_id for chunk_id, _ in best],
         ).fetchall()
@@ -380,6 +434,7 @@ class Library:
                     snippet=make_snippet(r["text"], [search_stem(t) for t in terms]),
                     text=r["text"],
                     score=round(score * 1000, 3),
+                    origin=r["origin"],
                 )
             )
         return hits

@@ -157,3 +157,38 @@ def test_umlaut_file_names_survive():
     data = make_zip({"Bedienungsanleitung Größe.pdf": b"%PDF"})
 
     assert members(data)[0][0] == "Bedienungsanleitung Größe.pdf"
+
+
+def test_members_carry_their_folder_inside_the_archive():
+    inner = make_zip({"Belege/rechnung.txt": b"389,50"})
+    data = make_zip({"Golf/Handbuch.pdf": b"%PDF", "lose.txt": b"x", "Altes.zip": inner})
+
+    found = {(m.name, m.folder) for m in iter_members(io.BytesIO(data), "Auto.zip", supported)}
+
+    assert found == {("Handbuch.pdf", "Golf"), ("lose.txt", ""), ("rechnung.txt", "Altes/Belege")}
+
+
+def test_email_attachments_come_out_like_archive_members(tmp_path):
+    from email.message import EmailMessage
+
+    from fundus.archive import iter_email_attachments
+
+    msg = EmailMessage()
+    msg["Subject"] = "Rechnung"
+    msg.set_content("Anbei die Rechnung.")
+    msg.add_attachment(b"389,50 EUR", maintype="text", subtype="plain", filename="Rechnung.txt")
+    msg.add_attachment(b"MZ", maintype="application", subtype="octet-stream", filename="tool.exe")
+    msg.add_attachment(
+        make_zip({"a.txt": b"aus dem zip"}), maintype="application", subtype="zip", filename="Belege.zip"
+    )
+
+    found = [
+        (m.name, m.archive, m.folder, m.data, m.error)
+        for m in iter_email_attachments(bytes(msg), "Rechnung.eml", supported)
+    ]
+
+    assert found == [
+        ("Rechnung.txt", "Rechnung.eml", "", b"389,50 EUR", None),
+        ("tool.exe", "Rechnung.eml", "", None, "unsupported"),
+        ("a.txt", "Rechnung.eml › Belege.zip", "Belege", b"aus dem zip", None),
+    ]

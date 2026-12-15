@@ -38,7 +38,7 @@ class Ingestor:
 
     # -- uploads -----------------------------------------------------------------------------------
 
-    def submit(self, data: bytes, filename: str) -> tuple[Document, bool]:
+    def submit(self, data: bytes, filename: str, folder: str = "") -> tuple[Document, bool]:
         kind = detect_kind(filename)
         if kind is None:
             raise UnsupportedFile(filename)
@@ -49,7 +49,7 @@ class Ingestor:
                 return existing, True
             stored_name = f"{sha256}{Path(filename).suffix.lower()}"
             (self.files_dir / stored_name).write_bytes(data)
-            doc = self.library.add_document(Path(filename).name, kind, sha256, len(data), stored_name)
+            doc = self.library.add_document(Path(filename).name, kind, sha256, len(data), stored_name, folder)
         self._wake.set()
         return doc, False
 

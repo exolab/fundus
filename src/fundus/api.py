@@ -11,17 +11,17 @@ import subprocess
 import sys
 from collections.abc import Callable, Iterator
 from dataclasses import asdict
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Annotated, Literal
 
-from fastapi import FastAPI, File, Query, UploadFile
+from fastapi import FastAPI, File, Form, Query, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from . import __version__, llm
-from .archive import ArchiveError, is_archive, iter_members
+from .archive import ArchiveError, is_archive, is_email, iter_email_attachments, iter_members, join_folder
 from .extract import detect_kind
 from .ingest import Ingestor, UnsupportedFile
 
@@ -60,6 +60,20 @@ class Turn(BaseModel):
 class AskRequest(BaseModel):
     question: str = Field(min_length=1, max_length=4000)
     history: list[Turn] = Field(default_factory=list)
+
+
+def is_supported(name: str) -> bool:
+    return detect_kind(name) is not None
+
+
+def clean_folder(path: str) -> str:
+    """A folder path from the client, safe to store: no '..', no control characters, sane lengths."""
+    parts = []
+    for part in path.replace("\\", "/").split("/"):
+        part = "".join(ch for ch in part if ch.isprintable()).strip()
+        if part and part not in (".", ".."):
+            parts.append(part[:120])
+    return "/".join(parts[:20])
 
 
 def open_with_os(path: Path):
@@ -129,12 +143,12 @@ def create_app(
     def documents():
         return [d.public() for d in library.list_documents()]
 
-    def submit(data: bytes, filename: str, archive: str | None = None) -> dict:
+    def submit(data: bytes, filename: str, folder: str, archive: str | None = None) -> dict:
         entry: dict = {"filename": filename}
         if archive is not None:
             entry["archive"] = archive
         try:
-            doc, duplicate = ingestor.submit(data, filename)
+            doc, duplicate = ingestor.submit(data, filename, folder)
         except UnsupportedFile:
             return {**entry, "error": "unsupported"}
         entry["document"] = doc.public()
@@ -142,33 +156,57 @@ def create_app(
             entry["duplicate"] = True
         return entry
 
-    def submit_archive(fileobj, filename: str) -> list[dict]:
+    def submit_members(members, folder: str) -> list[dict]:
         results = []
-        try:
-            for member in iter_members(fileobj, filename, wanted=lambda name: detect_kind(name) is not None):
-                if member.error:
-                    results.append(
-                        {"filename": member.name, "archive": member.archive, "error": member.error}
-                    )
-                else:
-                    results.append(submit(member.data, member.name, member.archive))
-        except ArchiveError as exc:
-            results.append({"filename": filename, "error": exc.code})
+        for member in members:
+            if member.error:
+                results.append({"filename": member.name, "archive": member.archive, "error": member.error})
+            else:
+                results.append(
+                    submit(member.data, member.name, join_folder(folder, member.folder), member.archive)
+                )
         return results
 
+    def submit_archive(fileobj, filename: str, folder: str) -> list[dict]:
+        target = join_folder(folder, PurePosixPath(filename).stem)
+        try:
+            return submit_members(iter_members(fileobj, filename, wanted=is_supported), target)
+        except ArchiveError as exc:
+            return [{"filename": filename, "error": exc.code}]
+
+    def submit_email(data: bytes, filename: str, folder: str) -> list[dict]:
+        results = [submit(data, filename, folder)]
+        attachments = iter_email_attachments(data, filename, wanted=is_supported)
+        return results + submit_members(attachments, join_folder(folder, PurePosixPath(filename).stem))
+
     @app.post("/api/documents")
-    async def upload(files: Annotated[list[UploadFile], File()]):
+    async def upload(
+        files: Annotated[list[UploadFile], File()], paths: Annotated[list[str] | None, Form()] = None
+    ):
         results = []
-        for upload_file in files:
+        for index, upload_file in enumerate(files):
             filename = Path(upload_file.filename or "unnamed").name
+            relative = paths[index] if paths and index < len(paths) else filename
+            folder = clean_folder(str(PurePosixPath(relative.replace("\\", "/")).parent))
             if is_archive(filename):
                 # The spooled upload is seekable, so large zips are read entry by entry, not all at once.
                 upload_file.file.seek(0)
-                results.extend(await run_in_threadpool(submit_archive, upload_file.file, filename))
+                results.extend(await run_in_threadpool(submit_archive, upload_file.file, filename, folder))
                 continue
             data = await upload_file.read()
-            results.append(await run_in_threadpool(submit, data, filename))
+            if is_email(filename):
+                results.extend(await run_in_threadpool(submit_email, data, filename, folder))
+            else:
+                results.append(await run_in_threadpool(submit, data, filename, folder))
         return {"results": results}
+
+    @app.delete("/api/folders")
+    def delete_folder(path: str):
+        folder = clean_folder(path)
+        if not folder:
+            return JSONResponse({"error": "path required"}, status_code=400)
+        deleted = sum(1 for doc in library.documents_in_folder(folder) if ingestor.delete(doc.id))
+        return {"deleted": deleted}
 
     @app.delete("/api/documents/{doc_id}")
     def delete(doc_id: int):
