@@ -8,6 +8,8 @@ search them, and, with your own Claude or ChatGPT key, ask questions about them.
   RTF, Excel (.xlsx/.xls), PowerPoint, web pages, e-books (.epub), e-mails (.eml with
   their attachments), text/CSV/JSON/XML and photos incl. iPhone HEIC — plus zips of
   all of these. Folders and zips keep their structure in *My documents*.
+- **German and English** interface: it follows the system language and can be switched in
+  Settings. Search works across both languages (a German question finds English pages).
 - **Your documents stay on your computer.** Reading, indexing and searching work offline.
   Data goes to an AI provider only when you use the chat or the optional picture
   descriptions — see [Privacy](#privacy-what-leaves-your-computer).
