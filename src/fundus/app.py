@@ -179,6 +179,15 @@ def shutdown(services: Services, server):
     services.library.close()
 
 
+def secrets_for(args: argparse.Namespace):
+    """Headless runs are development sessions: keep test keys out of the real credential store."""
+    from .keys import KeyringSecrets, MemorySecrets
+
+    if args.headless and not os.environ.get("FUNDUS_REAL_KEYCHAIN"):
+        return MemorySecrets()
+    return KeyringSecrets()
+
+
 def notify_already_running():
     message = "Fundus ist bereits geöffnet. / Fundus is already open."
     if sys.platform == "win32":
@@ -210,7 +219,7 @@ def main(argv: list[str] | None = None) -> int:
             notify_already_running()
             return 0
 
-    services = build_services(data)
+    services = build_services(data, secrets=secrets_for(args))
     port = args.port or find_free_port()
     token = args.token or secrets_module.token_urlsafe(32)
     server = serve(services, port, token)

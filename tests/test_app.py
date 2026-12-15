@@ -82,3 +82,12 @@ def test_build_services_clears_leftover_opened_copies(tmp_path, embedder, fake_o
 
     assert not leftover.exists()
     services.library.close()
+
+
+def test_headless_development_mode_keeps_keys_out_of_the_real_keychain(monkeypatch):
+    from fundus.keys import KeyringSecrets
+
+    monkeypatch.delenv("FUNDUS_REAL_KEYCHAIN", raising=False)
+
+    assert isinstance(desktop.secrets_for(desktop.parse_args(["--headless"])), MemorySecrets)
+    assert isinstance(desktop.secrets_for(desktop.parse_args([])), KeyringSecrets)
