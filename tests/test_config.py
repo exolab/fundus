@@ -1,0 +1,18 @@
+from fundus import config
+
+
+def test_data_dir_can_be_overridden(tmp_path, monkeypatch):
+    monkeypatch.setenv("FUNDUS_DATA_DIR", str(tmp_path / "daten"))
+
+    data = config.data_dir()
+
+    assert data == tmp_path / "daten"
+    assert data.is_dir()
+    assert config.files_dir().is_dir()
+    assert config.files_dir().parent == data
+
+
+def test_default_data_dir_is_per_user_app_dir(monkeypatch):
+    monkeypatch.delenv("FUNDUS_DATA_DIR", raising=False)
+
+    assert config.default_data_dir().name == "Fundus"

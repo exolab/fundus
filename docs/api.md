@@ -21,6 +21,9 @@ only the server. The Vite dev server proxies `/api` to it.
 ```ts
 type Kind = "pdf" | "docx" | "xlsx" | "pptx" | "image" | "text";
 type Status = "queued" | "processing" | "ready" | "error";
+// encrypted = password-protected; unreadable = damaged or not what the extension says;
+// empty = no readable text found; internal = unexpected failure (details in the log file)
+type ErrorCode = "encrypted" | "unreadable" | "empty" | "internal";
 
 interface Document {
   id: number;
@@ -30,7 +33,7 @@ interface Document {
   pages: number | null;    // PDF pages / slides / sheets; null for docx/text
   status: Status;
   progress: number;        // 0..1, meaningful while processing
-  error: string | null;    // human-readable, only when status = "error"
+  error: ErrorCode | null; // only when status = "error"; the UI shows a localized message
   chunks: number;
   added_at: string;        // ISO 8601
 }
@@ -41,12 +44,16 @@ interface Hit {
   filename: string;
   kind: Kind;
   page: number | null;     // 1-based PDF page / slide number; null otherwise
-  location: string;        // human label, already localized-neutral: "p. 12", "Sheet 'Service'", "Slide 3", "Wheels > Changing a tire"
+  location: string;        // extra context, never the page word: sheet name (xlsx), heading path "Wheels › Changing a tire" (docx, md), "" otherwise
   snippet: string;         // plain text excerpt (~300 chars) around the best match
   text: string;            // full chunk text (plain)
   score: number;           // higher = better (fused rank score)
 }
 ```
+
+The UI composes the human label from `kind`, `page` and `location`, e.g.
+"Seite 12" / "Page 12" (pdf), "Folie 3" / "Slide 3" (pptx), "Tabelle: Service" /
+"Sheet: Service" (xlsx), the heading path (docx).
 
 All text fields are plain text. The UI must escape them; highlighting of query
 words in `snippet` happens client-side.

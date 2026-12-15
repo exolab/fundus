@@ -1,0 +1,374 @@
+"""SQLite store for documents, chunks, full-text and vector indexes, and hybrid search."""
+
+import re
+import sqlite3
+import threading
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+
+import numpy as np
+import sqlite_vec
+
+RRF_K = 60
+CANDIDATES = 50
+
+STOPWORDS = set(
+    """
+    der die das den dem des ein eine einen einem einer eines und oder aber wie was wer wo wann warum wieso
+    ich du er sie es wir ihr mein meine meinen dein deine bei mit von zu zum zur im in am an auf aus für ist
+    sind war wird werden kann können muss müssen soll sollte nicht kein keine auch noch nur als wenn dass
+    ob man sich habe hat haben welche welcher welches gibt mache macht machen bitte
+    the and but how what who where when why which does did you she they your are was been can could
+    should would will for with from this that these those there not yes have has had get
+    """.split()
+)
+
+
+@dataclass
+class Document:
+    id: int
+    filename: str
+    kind: str
+    size: int
+    pages: int | None
+    status: str
+    progress: float
+    error: str | None
+    chunks: int
+    added_at: str
+    sha256: str
+    stored_name: str
+
+    def public(self) -> dict:
+        return {
+            k: getattr(self, k)
+            for k in (
+                "id",
+                "filename",
+                "kind",
+                "size",
+                "pages",
+                "status",
+                "progress",
+                "error",
+                "chunks",
+                "added_at",
+            )
+        }
+
+
+@dataclass
+class Hit:
+    chunk_id: int
+    document_id: int
+    filename: str
+    kind: str
+    page: int | None
+    location: str
+    snippet: str
+    text: str
+    score: float
+
+
+SCHEMA = """
+create table if not exists meta (key text primary key, value text);
+create table if not exists documents (
+    id integer primary key,
+    filename text not null,
+    kind text not null,
+    sha256 text not null unique,
+    size integer not null,
+    stored_name text not null,
+    pages integer,
+    status text not null default 'queued',
+    progress real not null default 0,
+    error text,
+    chunk_count integer not null default 0,
+    added_at text not null
+);
+create table if not exists chunks (
+    id integer primary key,
+    document_id integer not null references documents(id) on delete cascade,
+    ord integer not null,
+    page integer,
+    location text not null default '',
+    text text not null
+);
+create index if not exists chunks_by_document on chunks(document_id);
+create virtual table if not exists chunks_fts using fts5(text, tokenize='trigram remove_diacritics 1');
+"""
+
+DOC_COLUMNS = (
+    "id, filename, kind, size, pages, status, progress, error, chunk_count, added_at, sha256, stored_name"
+)
+
+
+def query_terms(query: str) -> list[str]:
+    seen: list[str] = []
+    for word in re.findall(r"\w+", query.lower()):
+        if len(word) >= 3 and word not in STOPWORDS and word not in seen:
+            seen.append(word)
+    return seen
+
+
+def make_snippet(text: str, terms: list[str], width: int = 300) -> str:
+    if len(text) <= width:
+        return text
+    lowered = text.lower()
+    positions = sorted(m.start() for t in terms for m in re.finditer(re.escape(t), lowered))
+    start = 0
+    if positions:
+        best = max(positions, key=lambda p: sum(1 for q in positions if p <= q < p + width * 2 // 3))
+        start = max(0, best - width // 3)
+    end = min(len(text), start + width)
+    start = max(0, end - width)
+    if start > 0:
+        space = text.find(" ", start, start + 30)
+        start = space + 1 if space != -1 else start
+    if end < len(text):
+        space = text.rfind(" ", end - 30, end)
+        end = space if space > start else end
+    return ("…" if start > 0 else "") + text[start:end].strip() + ("…" if end < len(text) else "")
+
+
+class Library:
+    def __init__(self, db_path: Path, embedder_name: str, dim: int):
+        self.db_path = db_path
+        self.embedder_name = embedder_name
+        self.dim = dim
+        self._local = threading.local()
+        self._connections: list[sqlite3.Connection] = []
+        self._connections_lock = threading.Lock()
+        self._write_lock = threading.Lock()
+        db = self._db()
+        db.executescript(SCHEMA)
+        self._ensure_vector_index()
+
+    # -- connections -------------------------------------------------------------------------------
+
+    def _db(self) -> sqlite3.Connection:
+        conn = getattr(self._local, "conn", None)
+        if conn is None:
+            conn = sqlite3.connect(self.db_path, timeout=30, check_same_thread=False)
+            conn.row_factory = sqlite3.Row
+            conn.enable_load_extension(True)
+            sqlite_vec.load(conn)
+            conn.enable_load_extension(False)
+            conn.execute("pragma journal_mode=wal")
+            conn.execute("pragma foreign_keys=on")
+            conn.execute("pragma busy_timeout=30000")
+            self._local.conn = conn
+            with self._connections_lock:
+                self._connections.append(conn)
+        return conn
+
+    def close(self):
+        with self._connections_lock:
+            for conn in self._connections:
+                conn.close()
+            self._connections.clear()
+        self._local = threading.local()
+
+    def _ensure_vector_index(self):
+        db = self._db()
+        current = self.get_setting("embed_model")
+        with self._write_lock, db:
+            if current is not None and current != f"{self.embedder_name}:{self.dim}":
+                db.execute("drop table if exists vec_chunks")
+                db.execute("delete from chunks_fts")
+                db.execute("delete from chunks")
+                db.execute("update documents set status='queued', progress=0, chunk_count=0, error=null")
+            db.execute(
+                "create virtual table if not exists vec_chunks using "
+                f"vec0(embedding float[{int(self.dim)}] distance_metric=cosine)"
+            )
+            db.execute(
+                "insert into meta(key, value) values ('embed_model', ?) "
+                "on conflict(key) do update set value=excluded.value",
+                (f"{self.embedder_name}:{self.dim}",),
+            )
+
+    # -- settings ----------------------------------------------------------------------------------
+
+    def get_setting(self, key: str, default: str | None = None) -> str | None:
+        row = self._db().execute("select value from meta where key = ?", (key,)).fetchone()
+        return row["value"] if row else default
+
+    def set_setting(self, key: str, value: str | None):
+        db = self._db()
+        with self._write_lock, db:
+            if value is None:
+                db.execute("delete from meta where key = ?", (key,))
+            else:
+                db.execute(
+                    "insert into meta(key, value) values (?, ?) "
+                    "on conflict(key) do update set value=excluded.value",
+                    (key, value),
+                )
+
+    # -- documents ---------------------------------------------------------------------------------
+
+    def _document(self, row) -> Document | None:
+        if row is None:
+            return None
+        values = dict(row)
+        values["chunks"] = values.pop("chunk_count")
+        return Document(**values)
+
+    def add_document(self, filename: str, kind: str, sha256: str, size: int, stored_name: str) -> Document:
+        db = self._db()
+        with self._write_lock, db:
+            cur = db.execute(
+                "insert into documents(filename, kind, sha256, size, stored_name, added_at) "
+                "values (?,?,?,?,?,?)",
+                (filename, kind, sha256, size, stored_name, datetime.now(UTC).isoformat(timespec="seconds")),
+            )
+        return self.get_document(cur.lastrowid)
+
+    def get_document(self, doc_id: int) -> Document | None:
+        row = self._db().execute(f"select {DOC_COLUMNS} from documents where id = ?", (doc_id,)).fetchone()
+        return self._document(row)
+
+    def find_by_sha(self, sha256: str) -> Document | None:
+        row = (
+            self._db().execute(f"select {DOC_COLUMNS} from documents where sha256 = ?", (sha256,)).fetchone()
+        )
+        return self._document(row)
+
+    def list_documents(self) -> list[Document]:
+        rows = self._db().execute(f"select {DOC_COLUMNS} from documents order by id desc").fetchall()
+        return [self._document(r) for r in rows]
+
+    def next_queued(self) -> Document | None:
+        row = (
+            self._db()
+            .execute(f"select {DOC_COLUMNS} from documents where status = 'queued' order by id limit 1")
+            .fetchone()
+        )
+        return self._document(row)
+
+    def set_status(
+        self,
+        doc_id: int,
+        status: str,
+        progress: float | None = None,
+        error: str | None = None,
+        pages: int | None = None,
+    ):
+        db = self._db()
+        with self._write_lock, db:
+            db.execute(
+                "update documents set status = ?, progress = coalesce(?, progress), error = ?, "
+                "pages = coalesce(?, pages) where id = ?",
+                (status, progress, error, pages, doc_id),
+            )
+
+    def set_progress(self, doc_id: int, progress: float):
+        db = self._db()
+        with self._write_lock, db:
+            db.execute("update documents set progress = ? where id = ?", (progress, doc_id))
+
+    def requeue_interrupted(self) -> int:
+        db = self._db()
+        with self._write_lock, db:
+            return db.execute(
+                "update documents set status = 'queued', progress = 0 where status = 'processing'"
+            ).rowcount
+
+    def _delete_chunks(self, db, doc_id: int):
+        ids = [r[0] for r in db.execute("select id from chunks where document_id = ?", (doc_id,))]
+        for chunk_id in ids:
+            db.execute("delete from chunks_fts where rowid = ?", (chunk_id,))
+            db.execute("delete from vec_chunks where rowid = ?", (chunk_id,))
+        db.execute("delete from chunks where document_id = ?", (doc_id,))
+
+    def replace_chunks(self, doc_id: int, chunks: list, vectors: np.ndarray):
+        if len(chunks) != len(vectors):
+            raise ValueError("one vector per chunk expected")
+        db = self._db()
+        with self._write_lock, db:
+            self._delete_chunks(db, doc_id)
+            for ord_, (chunk, vector) in enumerate(zip(chunks, vectors, strict=True)):
+                cur = db.execute(
+                    "insert into chunks(document_id, ord, page, location, text) values (?,?,?,?,?)",
+                    (doc_id, ord_, chunk.page, chunk.location, chunk.text),
+                )
+                db.execute("insert into chunks_fts(rowid, text) values (?, ?)", (cur.lastrowid, chunk.text))
+                db.execute(
+                    "insert into vec_chunks(rowid, embedding) values (?, ?)",
+                    (cur.lastrowid, sqlite_vec.serialize_float32(np.asarray(vector, dtype=np.float32))),
+                )
+            db.execute("update documents set chunk_count = ? where id = ?", (len(chunks), doc_id))
+
+    def delete_document(self, doc_id: int) -> Document | None:
+        doc = self.get_document(doc_id)
+        if doc is None:
+            return None
+        db = self._db()
+        with self._write_lock, db:
+            self._delete_chunks(db, doc_id)
+            db.execute("delete from documents where id = ?", (doc_id,))
+        return doc
+
+    def stats(self) -> dict:
+        db = self._db()
+        documents = db.execute("select count(*) from documents").fetchone()[0]
+        chunks = db.execute("select count(*) from chunks").fetchone()[0]
+        busy = db.execute(
+            "select exists(select 1 from documents where status in ('queued', 'processing'))"
+        ).fetchone()[0]
+        return {"documents": documents, "chunks": chunks, "busy": bool(busy)}
+
+    # -- search ------------------------------------------------------------------------------------
+
+    def search(self, query: str, query_vector: np.ndarray, limit: int = 20) -> list[Hit]:
+        db = self._db()
+        terms = query_terms(query)
+        ranked: dict[int, float] = {}
+
+        if terms:
+            fts_query = " OR ".join(f'"{t}"' for t in terms)
+            rows = db.execute(
+                "select rowid from chunks_fts where chunks_fts match ? order by bm25(chunks_fts) limit ?",
+                (fts_query, CANDIDATES),
+            ).fetchall()
+            for rank, row in enumerate(rows):
+                ranked[row[0]] = ranked.get(row[0], 0) + 1 / (RRF_K + rank)
+
+        rows = db.execute(
+            "select rowid from vec_chunks where embedding match ? and k = ? order by distance",
+            (sqlite_vec.serialize_float32(np.asarray(query_vector, dtype=np.float32)), CANDIDATES),
+        ).fetchall()
+        for rank, row in enumerate(rows):
+            ranked[row[0]] = ranked.get(row[0], 0) + 1 / (RRF_K + rank)
+
+        best = sorted(ranked.items(), key=lambda kv: kv[1], reverse=True)[:limit]
+        if not best:
+            return []
+        placeholders = ",".join("?" * len(best))
+        rows = db.execute(
+            "select c.id, c.document_id, c.page, c.location, c.text, d.filename, d.kind "
+            f"from chunks c join documents d on d.id = c.document_id where c.id in ({placeholders})",
+            [chunk_id for chunk_id, _ in best],
+        ).fetchall()
+        by_id = {r["id"]: r for r in rows}
+        hits = []
+        for chunk_id, score in best:
+            r = by_id.get(chunk_id)
+            if r is None:
+                continue
+            hits.append(
+                Hit(
+                    chunk_id=chunk_id,
+                    document_id=r["document_id"],
+                    filename=r["filename"],
+                    kind=r["kind"],
+                    page=r["page"],
+                    location=r["location"],
+                    snippet=make_snippet(r["text"], terms),
+                    text=r["text"],
+                    score=round(score * 1000, 3),
+                )
+            )
+        return hits
