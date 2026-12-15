@@ -1,14 +1,22 @@
 # Fundus
 
-A desktop app for macOS and Windows: drop in documents (PDF, Word, Excel, PowerPoint,
-text, photos and scans — or a zip full of them), search them, and — with your own Claude or ChatGPT key — ask
-questions about them. *"How do I change a tire?"* → a step-by-step answer citing the
-manual's pages.
+A desktop app for macOS and Windows: drop in documents — or whole folders and zips —
+search them, and, with your own Claude or ChatGPT key, ask questions about them.
+*"How do I change a tire?"* → a step-by-step answer citing the manual's pages.
 
-- Everything is read, indexed and searched **on the computer**. Nothing leaves it unless you
-  ask the AI a question; then only the question and the few matching passages are sent to
-  the provider you chose.
-- Works offline for adding and searching documents. German and English.
+- **Reads** PDF (incl. scans), Word (.docx and old .doc), OpenDocument (.odt/.ods/.odp),
+  RTF, Excel (.xlsx/.xls), PowerPoint, web pages, e-books (.epub), e-mails (.eml with
+  their attachments), text/CSV/JSON/XML and photos incl. iPhone HEIC — plus zips of
+  all of these. Folders and zips keep their structure in *My documents*.
+- Everything is read, indexed and searched **on the computer**. Nothing leaves it unless
+  the AI is used; then only the question and the matching passages (or, if chosen, the
+  pictures to describe) go to the provider.
+- **Conversations** are saved and searchable by meaning; answers can be saved as **PDF**
+  with their sources.
+- **Costs are visible**: each answer shows what it cost, Settings shows the month and
+  total, and an optional monthly limit stops AI use once reached.
+- Optional **AI picture descriptions** make photos and figures searchable — off, ask
+  after each upload (default), or always; the estimate is shown before anything is sent.
 
 ## For the person using it
 
@@ -29,13 +37,15 @@ manual's pages.
 
 ### Use it
 
-1. **Add documents**: click *Add documents* or drag files into the window. A zip file adds
-   every document inside it. Each file shows its progress while it is read; scans and photos
-   take longer (text recognition).
+1. **Add documents**: click *Add documents* / *Add folder* or drag files and folders into
+   the window. A zip or e-mail adds every document inside it. Each file shows its progress
+   while it is read; scans and photos take longer (text recognition).
 2. **Search**: type words or a question and press Enter. Click a result to see the page.
 3. **Ask** (optional): open *Settings*, choose Claude or ChatGPT and paste an API key from
    console.anthropic.com or platform.openai.com. Questions are billed by the provider to
-   that key (typically a few cents per question).
+   that key (typically 2–5 cents per question with Claude Opus 5.5; *thorough* answers read
+   more passages and cost about twice as much). *History* reopens earlier conversations;
+   *Save as PDF* keeps an answer with its sources.
 
 Data lives in `~/Library/Application Support/Fundus` (Mac) or
 `%LOCALAPPDATA%\Fundus` (Windows): copies of the documents, the search index and a
@@ -54,6 +64,10 @@ uv run python -m fundus                        # opens the app window
 uv run pytest                                  # backend tests (-m "not slow" skips real models)
 (cd frontend && npm test)                      # UI tests
 ```
+
+Check a packaged build: `Fundus --selftest report.json` (exit code 0 = everything works).
+For UI work without a key or costs, `FUNDUS_FAKE_AI=1` with `--headless` returns canned AI
+answers and picture descriptions.
 
 UI development with hot reload: `uv run python -m fundus --headless --port 8899 --token dev`
 in one terminal, `npm run dev` in `frontend/`, then open `http://localhost:5173/#token=dev`.

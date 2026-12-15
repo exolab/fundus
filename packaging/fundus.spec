@@ -16,11 +16,12 @@ datas = [
     (str(ROOT / "src" / "fundus" / "static"), "fundus/static"),
 ]
 datas += collect_data_files("rapidocr", excludes=["**/networks/**"])
+datas += collect_data_files("reportlab")  # fallback fonts and encodings for PDF export
 binaries = collect_dynamic_libs("sqlite_vec")
 hiddenimports = collect_submodules(
     "rapidocr", filter=lambda name: not any(f".{engine}" in name for engine in UNUSED_OCR_ENGINES)
 )
-hiddenimports += ["pi_heif", "xlrd"]
+hiddenimports += ["pi_heif", "xlrd", "olefile", "striprtf.striprtf", "lxml.html"]
 
 for required in ("models/e5-small/model.onnx", "src/fundus/static/index.html"):
     if not (ROOT / required).exists():
