@@ -23,7 +23,7 @@ def decode(data: bytes) -> str:
 def extract_text(path: Path) -> Extraction:
     text = decode(path.read_bytes()).replace("\r\n", "\n")
     suffix = path.suffix.lower()
-    if suffix == ".csv":
+    if suffix in (".csv", ".tsv"):
         return Extraction(kind="text", pages=None, sections=[Section(text="\n".join(_csv_lines(text)))])
     if suffix in (".md", ".markdown"):
         return Extraction(kind="text", pages=None, sections=_markdown_sections(text))
@@ -47,6 +47,14 @@ def _markdown_sections(text: str) -> list[Section]:
         else:
             tracker.add(line)
     return tracker.finish()
+
+
+def extract_rtf(path: Path) -> Extraction:
+    from striprtf.striprtf import rtf_to_text
+
+    text = rtf_to_text(path.read_bytes().decode("latin-1"), encoding="cp1252", errors="replace")
+    lines = [line.strip() for line in text.replace("\r\n", "\n").split("\n")]
+    return Extraction(kind="docx", pages=None, sections=[Section(text="\n".join(x for x in lines if x))])
 
 
 def open_image(path: Path) -> Image.Image:

@@ -18,7 +18,7 @@ from fundus.extract import ExtractionError, detect_kind, extract
         ("foto.JPG", "image"),
         ("scan.tiff", "image"),
         ("iphone.heic", "image"),
-        ("alt.doc", None),
+        ("alt.ppt", None),
         ("programm.exe", None),
         ("ohne_endung", None),
     ],

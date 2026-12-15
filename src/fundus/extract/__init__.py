@@ -10,18 +10,35 @@ from PIL import Image
 KINDS_BY_EXTENSION = {
     ".pdf": "pdf",
     ".docx": "docx",
+    ".doc": "docx",
+    ".odt": "docx",
+    ".rtf": "docx",
     ".xlsx": "xlsx",
     ".xlsm": "xlsx",
     ".xls": "xlsx",
+    ".ods": "xlsx",
     ".pptx": "pptx",
+    ".odp": "pptx",
+    ".html": "web",
+    ".htm": "web",
+    ".xhtml": "web",
+    ".epub": "ebook",
+    ".eml": "email",
     ".txt": "text",
     ".md": "text",
     ".markdown": "text",
     ".csv": "text",
+    ".tsv": "text",
     ".log": "text",
+    ".json": "text",
+    ".xml": "text",
+    ".yaml": "text",
+    ".yml": "text",
+    ".ini": "text",
     ".png": "image",
     ".jpg": "image",
     ".jpeg": "image",
+    ".gif": "image",
     ".tif": "image",
     ".tiff": "image",
     ".bmp": "image",
@@ -63,26 +80,40 @@ def detect_kind(filename: str | Path) -> str | None:
     return KINDS_BY_EXTENSION.get(Path(filename).suffix.lower())
 
 
-def extract(path: Path, ocr: Ocr, progress: Progress | None = None) -> Extraction:
-    from . import office, pdf, plain
+def _extractor(path: Path, ocr: Ocr, report: Progress):
+    from . import legacy, mail, markup, office, opendoc, pdf, plain
 
+    suffix = path.suffix.lower()
+    by_suffix = {
+        ".doc": lambda: legacy.extract_doc(path),
+        ".odt": lambda: opendoc.extract_odt(path),
+        ".ods": lambda: opendoc.extract_ods(path),
+        ".odp": lambda: opendoc.extract_odp(path),
+        ".rtf": lambda: plain.extract_rtf(path),
+        ".epub": lambda: markup.extract_epub(path),
+        ".eml": lambda: mail.extract_email(path),
+    }
+    if suffix in by_suffix:
+        return by_suffix[suffix]
+    by_kind = {
+        "pdf": lambda: pdf.extract_pdf(path, ocr, report),
+        "image": lambda: plain.extract_image(path, ocr),
+        "docx": lambda: office.extract_docx(path),
+        "xlsx": lambda: office.extract_spreadsheet(path),
+        "pptx": lambda: office.extract_pptx(path),
+        "web": lambda: markup.extract_html(path),
+        "text": lambda: plain.extract_text(path),
+    }
+    return by_kind.get(detect_kind(path))
+
+
+def extract(path: Path, ocr: Ocr, progress: Progress | None = None) -> Extraction:
     report = progress or (lambda _: None)
-    kind = detect_kind(path)
+    run = _extractor(path, ocr, report)
+    if run is None:
+        raise ExtractionError("unreadable", f"unsupported file type {path.suffix!r}")
     try:
-        if kind == "pdf":
-            result = pdf.extract_pdf(path, ocr, report)
-        elif kind == "image":
-            result = plain.extract_image(path, ocr)
-        elif kind == "docx":
-            result = office.extract_docx(path)
-        elif kind == "xlsx":
-            result = office.extract_spreadsheet(path)
-        elif kind == "pptx":
-            result = office.extract_pptx(path)
-        elif kind == "text":
-            result = plain.extract_text(path)
-        else:
-            raise ExtractionError("unreadable", f"unsupported file type {path.suffix!r}")
+        result = run()
     except ExtractionError:
         raise
     except Exception as exc:  # parsers raise many different types for damaged files
