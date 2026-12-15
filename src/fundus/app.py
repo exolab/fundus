@@ -1,6 +1,7 @@
 """Desktop entry point: local API server on a random loopback port, shown in a native window."""
 
 import argparse
+import json
 import logging
 import logging.handlers
 import os
@@ -35,6 +36,7 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--port", type=int, default=None)
     parser.add_argument("--token", default=None)
     parser.add_argument("--data-dir", default=None)
+    parser.add_argument("--selftest", metavar="REPORT.json", default=None, help="check the bundle and exit")
     # macOS passes -psn_* when launched from Finder on older systems; ignore unknown arguments.
     args, _ = parser.parse_known_args(argv)
     return args
@@ -188,6 +190,87 @@ def secrets_for(args: argparse.Namespace):
     return KeyringSecrets()
 
 
+def selftest(data_dir: Path) -> dict[str, str]:
+    """Exercise every bundled component once; used by CI on the packaged app and for support."""
+    import tempfile
+
+    import numpy as np
+
+    results: dict[str, str] = {}
+
+    def check(name, fn):
+        try:
+            fn()
+            results[name] = "ok"
+        except Exception as exc:  # report, never raise: the point is a complete diagnosis
+            results[name] = f"error: {type(exc).__name__}: {exc}"
+
+    def ui():
+        if not (config.static_dir() / "index.html").exists():
+            raise FileNotFoundError(config.static_dir() / "index.html")
+
+    def database():
+        from .library import Library
+
+        with tempfile.TemporaryDirectory() as tmp:
+            library = Library(Path(tmp) / "selftest.db", embedder_name="selftest", dim=4)
+            try:
+                library.search("probe", np.ones(4, dtype=np.float32), limit=1)
+            finally:
+                library.close()
+
+    def embeddings():
+        from .embed import E5Embedder
+
+        vector = E5Embedder(config.model_dir()).embed_query("Reifenwechsel")
+        if vector.shape != (E5Embedder.dim,):
+            raise ValueError(f"unexpected shape {vector.shape}")
+
+    def ocr():
+        from PIL import Image, ImageDraw, ImageFont
+
+        from .extract.ocr import RapidOcr
+
+        image = Image.new("RGB", (900, 160), "white")
+        ImageDraw.Draw(image).text(
+            (30, 40), "FUNDUS 2468", fill="black", font=ImageFont.load_default(size=64)
+        )
+        text = RapidOcr().read(image)
+        if "2468" not in text:
+            raise ValueError(f"OCR read {text!r}")
+
+    def pdf():
+        import pypdfium2 as pdfium
+
+        document = pdfium.PdfDocument.new()
+        document.new_page(200, 200)
+        if len(document) != 1:
+            raise ValueError("pdfium could not create a page")
+        document.close()
+
+    def credential_store():
+        import keyring
+
+        service, user = "Fundus-selftest", "probe"
+        keyring.set_password(service, user, "ok")
+        try:
+            if keyring.get_password(service, user) != "ok":
+                raise ValueError("stored value not read back")
+        finally:
+            keyring.delete_password(service, user)
+
+    for name, fn in (
+        ("ui", ui),
+        ("database", database),
+        ("embeddings", embeddings),
+        ("ocr", ocr),
+        ("pdf", pdf),
+        ("keyring", credential_store),
+    ):
+        check(name, fn)
+    return results
+
+
 def notify_already_running():
     message = "Fundus ist bereits geöffnet. / Fundus is already open."
     if sys.platform == "win32":
@@ -211,6 +294,12 @@ def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv if argv is not None else sys.argv[1:])
     data = Path(args.data_dir) if args.data_dir else config.data_dir()
     setup_logging(data)
+
+    if args.selftest:
+        results = selftest(data)
+        Path(args.selftest).write_text(json.dumps(results, indent=2), encoding="utf-8")
+        log.info("selftest: %s", results)
+        return 0 if all(v == "ok" for v in results.values()) else 1
 
     lock = None
     if not args.headless:

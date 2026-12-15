@@ -84,6 +84,51 @@ def test_build_services_clears_leftover_opened_copies(tmp_path, embedder, fake_o
     services.library.close()
 
 
+@pytest.fixture
+def memory_keyring(monkeypatch):
+    import keyring
+
+    store = {}
+    monkeypatch.setattr(keyring, "set_password", lambda s, u, p: store.__setitem__((s, u), p))
+    monkeypatch.setattr(keyring, "get_password", lambda s, u: store.get((s, u)))
+    monkeypatch.setattr(keyring, "delete_password", lambda s, u: store.pop((s, u)))
+    return store
+
+
+@pytest.mark.slow
+def test_selftest_checks_every_bundled_component(tmp_path, memory_keyring, monkeypatch):
+    static = tmp_path / "static"
+    static.mkdir()
+    (static / "index.html").write_text("<!doctype html>")
+    monkeypatch.setattr(desktop.config, "static_dir", lambda: static)
+
+    results = desktop.selftest(tmp_path / "data")
+
+    assert results == {name: "ok" for name in ("ui", "database", "embeddings", "ocr", "pdf", "keyring")}
+    assert memory_keyring == {}
+
+
+def test_selftest_reports_failures_without_raising(tmp_path, memory_keyring, monkeypatch):
+    monkeypatch.setattr(desktop.config, "static_dir", lambda: tmp_path / "missing")
+    monkeypatch.setattr(desktop.config, "model_dir", lambda: tmp_path / "no-model")
+
+    results = desktop.selftest(tmp_path / "data")
+
+    assert results["ui"].startswith("error")
+    assert results["embeddings"].startswith("error")
+    assert results["database"] == "ok"
+
+
+def test_main_selftest_writes_report_and_exit_code(tmp_path, monkeypatch):
+    report = tmp_path / "report.json"
+    monkeypatch.setattr(desktop, "selftest", lambda data_dir: {"ui": "ok", "ocr": "error: boom"})
+
+    code = desktop.main(["--selftest", str(report), "--data-dir", str(tmp_path / "d")])
+
+    assert code == 1
+    assert json.loads(report.read_text()) == {"ui": "ok", "ocr": "error: boom"}
+
+
 def test_headless_development_mode_keeps_keys_out_of_the_real_keychain(monkeypatch):
     from fundus.keys import KeyringSecrets
 
