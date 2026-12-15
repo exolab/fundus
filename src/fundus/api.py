@@ -1,0 +1,263 @@
+"""HTTP API for the UI (see docs/api.md). Only reachable from this computer, with the launch token."""
+
+import hmac
+import io
+import json
+import logging
+import mimetypes
+import os
+import shutil
+import subprocess
+import sys
+from collections.abc import Callable, Iterator
+from dataclasses import asdict
+from pathlib import Path
+from typing import Annotated, Literal
+
+from fastapi import FastAPI, File, Query, UploadFile
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from . import __version__, llm
+from .ingest import Ingestor, UnsupportedFile
+
+log = logging.getLogger(__name__)
+
+ASK_SOURCES = 8
+CONVERT_FOR_DISPLAY = {".heic", ".heif", ".tif", ".tiff"}
+
+
+class SettingsUpdate(BaseModel):
+    provider: Literal["anthropic", "openai"] | None = None
+    model: str | None = Field(default=None, max_length=200)
+    language: Literal["auto", "de", "en"] | None = None
+
+
+class KeyUpdate(BaseModel):
+    provider: Literal["anthropic", "openai"]
+    key: str = Field(min_length=1, max_length=500)
+
+
+class Turn(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str = Field(max_length=20000)
+
+
+class AskRequest(BaseModel):
+    question: str = Field(min_length=1, max_length=4000)
+    history: list[Turn] = Field(default_factory=list)
+
+
+def open_with_os(path: Path):
+    if sys.platform == "darwin":
+        subprocess.run(["open", str(path)], check=False)
+    elif sys.platform == "win32":
+        os.startfile(str(path))  # type: ignore[attr-defined]
+    else:
+        subprocess.run(["xdg-open", str(path)], check=False)
+
+
+def _event(name: str, data) -> str:
+    return f"event: {name}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+
+def create_app(
+    *,
+    library,
+    ingestor: Ingestor,
+    embedder,
+    secrets,
+    token: str,
+    allowed_hosts: set[str],
+    static_dir: Path | None,
+    scratch_dir: Path,
+    open_file: Callable[[Path], None] = open_with_os,
+) -> FastAPI:
+    app = FastAPI(title="Fundus", version=__version__, docs_url=None, redoc_url=None, openapi_url=None)
+
+    @app.middleware("http")
+    async def guard(request, call_next):
+        if allowed_hosts and request.headers.get("host", "") not in allowed_hosts:
+            return JSONResponse({"error": "forbidden"}, status_code=403)
+        if request.url.path.startswith("/api/"):
+            supplied = request.headers.get("x-fundus-token") or request.query_params.get("token") or ""
+            if not hmac.compare_digest(supplied.encode(), token.encode()):
+                return JSONResponse({"error": "unauthorized"}, status_code=401)
+        return await call_next(request)
+
+    def settings_payload() -> dict:
+        return {
+            "provider": library.get_setting("provider"),
+            "model": library.get_setting("model"),
+            "language": library.get_setting("language") or "auto",
+            "has_key": {p: secrets.get(p) is not None for p in llm.PROVIDERS},
+            "default_models": dict(llm.DEFAULT_MODELS),
+        }
+
+    def document_or_404(doc_id: int):
+        doc = library.get_document(doc_id)
+        if doc is None:
+            return None, JSONResponse({"error": "not found"}, status_code=404)
+        return doc, None
+
+    # -- status & documents ------------------------------------------------------------------------
+
+    @app.get("/api/status")
+    def status():
+        return {"version": __version__, **library.stats()}
+
+    @app.get("/api/documents")
+    def documents():
+        return [d.public() for d in library.list_documents()]
+
+    @app.post("/api/documents")
+    async def upload(files: Annotated[list[UploadFile], File()]):
+        results = []
+        for upload_file in files:
+            filename = Path(upload_file.filename or "unnamed").name
+            data = await upload_file.read()
+            try:
+                doc, duplicate = await run_in_threadpool(ingestor.submit, data, filename)
+            except UnsupportedFile:
+                results.append({"filename": filename, "error": "unsupported"})
+                continue
+            entry = {"filename": filename, "document": doc.public()}
+            if duplicate:
+                entry["duplicate"] = True
+            results.append(entry)
+        return {"results": results}
+
+    @app.delete("/api/documents/{doc_id}")
+    def delete(doc_id: int):
+        if not ingestor.delete(doc_id):
+            return JSONResponse({"error": "not found"}, status_code=404)
+        return Response(status_code=204)
+
+    @app.get("/api/documents/{doc_id}/file")
+    def original(doc_id: int):
+        doc, missing = document_or_404(doc_id)
+        if missing:
+            return missing
+        path = ingestor.path_of(doc)
+        if path.suffix.lower() in CONVERT_FOR_DISPLAY:
+            from .extract.plain import open_image
+
+            buffer = io.BytesIO()
+            open_image(path).save(buffer, "JPEG", quality=90)
+            return Response(buffer.getvalue(), media_type="image/jpeg")
+        media_type = mimetypes.guess_type(doc.filename)[0] or "application/octet-stream"
+        return FileResponse(
+            path, media_type=media_type, filename=doc.filename, content_disposition_type="inline"
+        )
+
+    @app.post("/api/documents/{doc_id}/open")
+    def open_original(doc_id: int):
+        doc, missing = document_or_404(doc_id)
+        if missing:
+            return missing
+        target = scratch_dir / str(doc.id) / doc.filename
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ingestor.path_of(doc), target)
+        open_file(target)
+        return Response(status_code=204)
+
+    # -- search ------------------------------------------------------------------------------------
+
+    def retrieve(text: str, limit: int):
+        if not text.strip():
+            return []
+        return library.search(text, embedder.embed_query(text), limit=limit)
+
+    @app.get("/api/search")
+    def search(q: str = "", limit: int = Query(20, ge=1, le=100)):
+        return {"results": [asdict(h) for h in retrieve(q, limit)]}
+
+    # -- settings ----------------------------------------------------------------------------------
+
+    @app.get("/api/settings")
+    def get_settings():
+        return settings_payload()
+
+    @app.put("/api/settings")
+    def put_settings(update: SettingsUpdate):
+        for name in update.model_fields_set:
+            library.set_setting(name, getattr(update, name))
+        return settings_payload()
+
+    @app.put("/api/settings/key")
+    def put_key(update: KeyUpdate):
+        key = update.key.strip()
+        try:
+            llm.check_key(update.provider, key)
+        except llm.LlmError as exc:
+            return JSONResponse({"ok": False, "code": exc.code, "error": str(exc)}, status_code=400)
+        secrets.set(update.provider, key)
+        return {"ok": True}
+
+    @app.delete("/api/settings/key/{provider}")
+    def delete_key(provider: Literal["anthropic", "openai"]):
+        secrets.delete(provider)
+        return Response(status_code=204)
+
+    @app.get("/api/models")
+    def models(provider: Literal["anthropic", "openai"]):
+        key = secrets.get(provider)
+        if key is None:
+            return JSONResponse({"error": "no_key"}, status_code=400)
+        try:
+            return {"models": llm.list_models(provider, key)}
+        except llm.LlmError as exc:
+            return JSONResponse({"error": exc.code}, status_code=400)
+
+    # -- ask ---------------------------------------------------------------------------------------
+
+    @app.post("/api/ask")
+    def ask(request: AskRequest):
+        provider = library.get_setting("provider")
+        model = library.get_setting("model")
+        history = [t.model_dump() for t in request.history]
+
+        def events() -> Iterator[str]:
+            if provider not in llm.PROVIDERS:
+                yield _event("error", {"code": "no_provider", "message": "no provider selected"})
+                return
+            key = secrets.get(provider)
+            if key is None:
+                yield _event("error", {"code": "no_key", "message": f"no key stored for {provider}"})
+                return
+            previous = [t["content"] for t in history if t["role"] == "user"][-1:]
+            hits = retrieve(" ".join([*previous, request.question]), ASK_SOURCES)
+            yield _event("sources", [{**asdict(h), "n": n} for n, h in enumerate(hits, start=1)])
+            try:
+                for text in llm.stream_answer(provider, model, key, request.question, hits, history):
+                    yield _event("delta", {"text": text})
+            except llm.LlmError as exc:
+                yield _event("error", {"code": exc.code, "message": str(exc)})
+                return
+            except Exception as exc:
+                log.exception("ask failed")
+                yield _event("error", {"code": "provider", "message": type(exc).__name__})
+                return
+            yield _event("done", {})
+
+        return StreamingResponse(
+            events(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
+    # -- UI ----------------------------------------------------------------------------------------
+
+    if static_dir is not None and (static_dir / "index.html").exists():
+        app.mount("/", StaticFiles(directory=static_dir, html=True), name="ui")
+    else:
+
+        @app.get("/")
+        def placeholder():
+            return HTMLResponse(
+                "<p>The Fundus UI is not built. Run <code>npm run build</code> in frontend/.</p>"
+            )
+
+    return app

@@ -1,0 +1,301 @@
+import json
+
+import pytest
+from fastapi.testclient import TestClient
+
+from fundus import api as api_module
+from fundus.ingest import Ingestor
+from fundus.keys import MemorySecrets
+from fundus.llm import LlmError
+
+TOKEN = "s3cret"
+
+
+@pytest.fixture
+def opened():
+    return []
+
+
+@pytest.fixture
+def secrets():
+    return MemorySecrets()
+
+
+@pytest.fixture
+def ingestor(library, embedder, fake_ocr, tmp_path):
+    files = tmp_path / "files"
+    files.mkdir()
+    return Ingestor(library, files, embedder, fake_ocr)
+
+
+@pytest.fixture
+def static(tmp_path):
+    d = tmp_path / "static"
+    d.mkdir()
+    (d / "index.html").write_text("<!doctype html><title>Fundus</title>")
+    return d
+
+
+@pytest.fixture
+def make_client(library, ingestor, embedder, secrets, opened, static, tmp_path):
+    def _make(allowed_hosts=("testserver",), base_url="http://testserver", token_header=True):
+        app = api_module.create_app(
+            library=library,
+            ingestor=ingestor,
+            embedder=embedder,
+            secrets=secrets,
+            token=TOKEN,
+            allowed_hosts=set(allowed_hosts),
+            static_dir=static,
+            open_file=opened.append,
+            scratch_dir=tmp_path / "scratch",
+        )
+        headers = {"X-Fundus-Token": TOKEN} if token_header else {}
+        return TestClient(app, base_url=base_url, headers=headers)
+
+    return _make
+
+
+@pytest.fixture
+def client(make_client):
+    return make_client()
+
+
+def upload(client, *files):
+    return client.post("/api/documents", files=[("files", (name, data)) for name, data in files])
+
+
+def sse(response) -> list[tuple[str, object]]:
+    events = []
+    for block in response.text.strip().split("\n\n"):
+        lines = dict(line.split(": ", 1) for line in block.split("\n"))
+        events.append((lines["event"], json.loads(lines["data"])))
+    return events
+
+
+# -- access --------------------------------------------------------------------------------------
+
+
+def test_api_requires_the_launch_token(make_client):
+    anonymous = make_client(token_header=False)
+
+    assert anonymous.get("/api/status").status_code == 401
+    assert anonymous.get("/api/status", headers={"X-Fundus-Token": "wrong"}).status_code == 401
+    assert anonymous.get(f"/api/status?token={TOKEN}").status_code == 200
+
+
+def test_foreign_host_header_is_rejected(make_client):
+    client = make_client(allowed_hosts={"127.0.0.1:4321"}, base_url="http://evil.example")
+
+    assert client.get("/api/status").status_code == 403
+
+
+def test_ui_is_served_without_token(make_client):
+    anonymous = make_client(token_header=False)
+
+    response = anonymous.get("/")
+
+    assert response.status_code == 200
+    assert "<title>Fundus</title>" in response.text
+
+
+# -- documents -----------------------------------------------------------------------------------
+
+
+def test_upload_queues_documents_and_flags_duplicates_and_unsupported(client, make_pdf):
+    data = make_pdf(["Radmuttern lösen."]).read_bytes()
+
+    response = upload(client, ("Golf.pdf", data), ("Golf Kopie.pdf", data), ("setup.exe", b"MZ"))
+
+    assert response.status_code == 200
+    first, duplicate, unsupported = response.json()["results"]
+    assert first["filename"] == "Golf.pdf"
+    assert first["document"]["status"] == "queued"
+    assert set(first["document"]) == {
+        "id", "filename", "kind", "size", "pages", "status", "progress", "error", "chunks", "added_at",
+    }  # fmt: skip
+    assert duplicate == {"filename": "Golf Kopie.pdf", "document": first["document"], "duplicate": True}
+    assert unsupported == {"filename": "setup.exe", "error": "unsupported"}
+
+
+def test_documents_and_status_reflect_processing(client, ingestor, make_pdf):
+    upload(client, ("Golf.pdf", make_pdf(["Radmuttern lösen, dann den Wagenheber ansetzen."]).read_bytes()))
+    assert client.get("/api/status").json()["busy"] is True
+
+    ingestor.process_next()
+
+    status = client.get("/api/status").json()
+    assert (status["documents"], status["chunks"], status["busy"]) == (1, 1, False)
+    assert status["version"]
+    [doc] = client.get("/api/documents").json()
+    assert (doc["status"], doc["pages"], doc["chunks"]) == ("ready", 1, 1)
+
+
+def test_search_returns_hits(client, ingestor, make_pdf):
+    upload(client, ("Golf.pdf", make_pdf(["Zum Reifenwechsel die Radmuttern lösen."]).read_bytes()))
+    ingestor.process_next()
+
+    hits = client.get("/api/search", params={"q": "Radmuttern"}).json()["results"]
+
+    assert hits[0]["filename"] == "Golf.pdf"
+    assert hits[0]["page"] == 1
+    assert set(hits[0]) == {
+        "chunk_id", "document_id", "filename", "kind", "page", "location", "snippet", "text", "score",
+    }  # fmt: skip
+    assert client.get("/api/search", params={"q": "  "}).json() == {"results": []}
+
+
+def test_delete_removes_document(client, ingestor, make_pdf):
+    doc = upload(client, ("a.pdf", make_pdf(["Text genug für eine Seite."]).read_bytes())).json()["results"][
+        0
+    ]
+
+    assert client.delete(f"/api/documents/{doc['document']['id']}").status_code == 204
+    assert client.get("/api/documents").json() == []
+    assert client.delete("/api/documents/999").status_code == 404
+
+
+def test_original_file_is_served_inline(make_client, make_pdf):
+    client = make_client()
+    data = make_pdf(["Text genug für eine Seite."]).read_bytes()
+    doc_id = upload(client, ("Golf Handbuch.pdf", data)).json()["results"][0]["document"]["id"]
+
+    response = make_client(token_header=False).get(f"/api/documents/{doc_id}/file?token={TOKEN}")
+
+    assert response.status_code == 200
+    assert response.content == data
+    assert response.headers["content-type"] == "application/pdf"
+    assert response.headers["content-disposition"].startswith("inline")
+
+
+def test_open_hands_a_copy_with_the_original_name_to_the_os(client, opened, make_pdf):
+    data = make_pdf(["Text genug für eine Seite."]).read_bytes()
+    doc_id = upload(client, ("Golf Handbuch.pdf", data)).json()["results"][0]["document"]["id"]
+
+    assert client.post(f"/api/documents/{doc_id}/open").status_code == 204
+
+    [path] = opened
+    assert path.name == "Golf Handbuch.pdf"
+    assert path.read_bytes() == data
+
+
+# -- settings ------------------------------------------------------------------------------------
+
+
+def test_default_settings(client):
+    assert client.get("/api/settings").json() == {
+        "provider": None,
+        "model": None,
+        "language": "auto",
+        "has_key": {"anthropic": False, "openai": False},
+        "default_models": {"anthropic": "claude-opus-5-5", "openai": "gpt-5-mini"},
+    }
+
+
+def test_settings_update(client):
+    response = client.put("/api/settings", json={"provider": "anthropic", "language": "de"})
+
+    assert response.json()["provider"] == "anthropic"
+    assert response.json()["language"] == "de"
+    assert client.put("/api/settings", json={"provider": "other"}).status_code == 422
+    assert client.put("/api/settings", json={"model": None}).json()["model"] is None
+
+
+def test_key_is_checked_before_it_is_stored(client, secrets, monkeypatch):
+    monkeypatch.setattr(api_module.llm, "check_key", lambda provider, key: None)
+
+    assert client.put("/api/settings/key", json={"provider": "anthropic", "key": " sk-ant-1 "}).json() == {
+        "ok": True
+    }
+    assert secrets.get("anthropic") == "sk-ant-1"
+    assert client.get("/api/settings").json()["has_key"]["anthropic"] is True
+
+
+def test_rejected_key_is_not_stored(client, secrets, monkeypatch):
+    def reject(provider, key):
+        raise LlmError("auth", "401")
+
+    monkeypatch.setattr(api_module.llm, "check_key", reject)
+
+    response = client.put("/api/settings/key", json={"provider": "openai", "key": "sk-bad"})
+
+    assert response.status_code == 400
+    assert response.json()["code"] == "auth"
+    assert secrets.get("openai") is None
+
+
+def test_key_can_be_removed(client, secrets):
+    secrets.set("openai", "sk-1")
+
+    assert client.delete("/api/settings/key/openai").status_code == 204
+    assert secrets.get("openai") is None
+
+
+def test_models_need_a_key(client, secrets, monkeypatch):
+    assert client.get("/api/models", params={"provider": "anthropic"}).status_code == 400
+
+    secrets.set("anthropic", "sk")
+    monkeypatch.setattr(
+        api_module.llm, "list_models", lambda p, k: [{"id": "claude-opus-5-5", "name": "Opus"}]
+    )
+
+    assert client.get("/api/models", params={"provider": "anthropic"}).json() == {
+        "models": [{"id": "claude-opus-5-5", "name": "Opus"}]
+    }
+
+
+# -- ask -----------------------------------------------------------------------------------------
+
+
+def test_ask_without_provider_or_key_explains_why(client, secrets):
+    assert sse(client.post("/api/ask", json={"question": "Frage"}))[-1] == (
+        "error",
+        {"code": "no_provider", "message": "no provider selected"},
+    )
+
+    client.put("/api/settings", json={"provider": "openai"})
+
+    assert sse(client.post("/api/ask", json={"question": "Frage"}))[-1][1]["code"] == "no_key"
+
+
+def test_ask_streams_sources_then_answer(client, ingestor, secrets, make_pdf, monkeypatch):
+    upload(client, ("Golf.pdf", make_pdf(["Zum Reifenwechsel die Radmuttern lösen."]).read_bytes()))
+    ingestor.process_next()
+    client.put("/api/settings", json={"provider": "anthropic"})
+    secrets.set("anthropic", "sk-ant")
+    seen = {}
+
+    def fake_stream(provider, model, key, question, hits, history):
+        seen.update(provider=provider, model=model, key=key, question=question, hits=hits, history=history)
+        yield "Lösen Sie "
+        yield "die Radmuttern [1]."
+
+    monkeypatch.setattr(api_module.llm, "stream_answer", fake_stream)
+    history = [{"role": "user", "content": "Vorher"}, {"role": "assistant", "content": "Antwort"}]
+
+    response = client.post("/api/ask", json={"question": "Wie wechsle ich den Reifen?", "history": history})
+
+    assert response.headers["content-type"].startswith("text/event-stream")
+    events = sse(response)
+    assert [e for e, _ in events] == ["sources", "delta", "delta", "done"]
+    sources = events[0][1]
+    assert sources[0]["n"] == 1 and sources[0]["filename"] == "Golf.pdf" and sources[0]["page"] == 1
+    assert "".join(d["text"] for e, d in events if e == "delta") == "Lösen Sie die Radmuttern [1]."
+    assert seen["key"] == "sk-ant" and seen["model"] is None and seen["history"] == history
+    assert len(seen["hits"]) == len(sources)
+
+
+def test_ask_reports_provider_errors_after_partial_answer(client, secrets, monkeypatch):
+    client.put("/api/settings", json={"provider": "openai", "model": "gpt-5-mini"})
+    secrets.set("openai", "sk")
+
+    def failing(*args, **kwargs):
+        yield "Teil"
+        raise LlmError("rate_limit", "429")
+
+    monkeypatch.setattr(api_module.llm, "stream_answer", failing)
+
+    events = sse(client.post("/api/ask", json={"question": "Frage"}))
+
+    assert [e for e, _ in events] == ["sources", "delta", "error"]
+    assert events[-1][1]["code"] == "rate_limit"

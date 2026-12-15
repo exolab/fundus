@@ -1,0 +1,233 @@
+"""Desktop entry point: local API server on a random loopback port, shown in a native window."""
+
+import argparse
+import logging
+import logging.handlers
+import os
+import secrets as secrets_module
+import shutil
+import socket
+import subprocess
+import sys
+import threading
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+from . import __version__, config
+
+log = logging.getLogger("fundus")
+
+
+@dataclass
+class Services:
+    data_dir: Path
+    library: object
+    ingestor: object
+    embedder: object
+    secrets: object
+    scratch_dir: Path
+
+
+def parse_args(argv: list[str] | None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(prog="fundus", description="Search and ask your documents.")
+    parser.add_argument("--headless", action="store_true", help="run only the local server (development)")
+    parser.add_argument("--port", type=int, default=None)
+    parser.add_argument("--token", default=None)
+    parser.add_argument("--data-dir", default=None)
+    # macOS passes -psn_* when launched from Finder on older systems; ignore unknown arguments.
+    args, _ = parser.parse_known_args(argv)
+    return args
+
+
+def find_free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+class InstanceLock:
+    """Advisory lock on a file in the data directory; released automatically if the process dies."""
+
+    def __init__(self, path: Path):
+        self.path = path
+        self._handle = None
+
+    def acquire(self) -> bool:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        handle = open(self.path, "a+")  # noqa: SIM115 - kept open for the lifetime of the lock
+        try:
+            if sys.platform == "win32":
+                import msvcrt
+
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            handle.close()
+            return False
+        self._handle = handle
+        return True
+
+    def release(self):
+        if self._handle is None:
+            return
+        try:
+            if sys.platform == "win32":
+                import msvcrt
+
+                self._handle.seek(0)
+                msvcrt.locking(self._handle.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(self._handle.fileno(), fcntl.LOCK_UN)
+        finally:
+            self._handle.close()
+            self._handle = None
+
+
+def setup_logging(data_dir: Path):
+    logs = data_dir / "logs"
+    logs.mkdir(parents=True, exist_ok=True)
+    handlers: list[logging.Handler] = [
+        logging.handlers.RotatingFileHandler(
+            logs / "fundus.log", maxBytes=2_000_000, backupCount=3, encoding="utf-8"
+        )
+    ]
+    if sys.stderr is not None:  # windowed apps on Windows have no console
+        handlers.append(logging.StreamHandler())
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+        handlers=handlers,
+        force=True,
+    )
+
+
+def build_services(data_dir: Path, embedder=None, ocr=None, secrets=None) -> Services:
+    from .embed import E5Embedder
+    from .extract.ocr import RapidOcr
+    from .ingest import Ingestor
+    from .keys import KeyringSecrets
+    from .library import Library
+
+    data_dir.mkdir(parents=True, exist_ok=True)
+    files = data_dir / "files"
+    files.mkdir(exist_ok=True)
+    scratch = data_dir / "open"
+    shutil.rmtree(scratch, ignore_errors=True)
+
+    embedder = embedder or E5Embedder(config.model_dir())
+    library = Library(data_dir / "fundus.db", embedder_name=embedder.name, dim=embedder.dim)
+    ingestor = Ingestor(library, files, embedder, ocr or RapidOcr())
+    return Services(data_dir, library, ingestor, embedder, secrets or KeyringSecrets(), scratch)
+
+
+def serve(services: Services, port: int, token: str):
+    import uvicorn
+
+    from .api import create_app
+
+    app = create_app(
+        library=services.library,
+        ingestor=services.ingestor,
+        embedder=services.embedder,
+        secrets=services.secrets,
+        token=token,
+        allowed_hosts={f"127.0.0.1:{port}", f"localhost:{port}"},
+        static_dir=config.static_dir(),
+        scratch_dir=services.scratch_dir,
+    )
+    server = uvicorn.Server(
+        uvicorn.Config(
+            app,
+            host="127.0.0.1",
+            port=port,
+            loop="asyncio",
+            http="h11",
+            lifespan="off",
+            log_config=None,
+            access_log=False,
+        )
+    )
+    thread = threading.Thread(target=server.run, name="fundus-server", daemon=True)
+    thread.start()
+    deadline = time.time() + 20
+    while not server.started:
+        if not thread.is_alive() or time.time() > deadline:
+            raise RuntimeError(f"local server did not start on port {port}")
+        time.sleep(0.02)
+    server._fundus_thread = thread  # type: ignore[attr-defined]
+
+    services.ingestor.start()
+    if hasattr(services.embedder, "load"):
+        threading.Thread(target=services.embedder.load, name="fundus-warmup", daemon=True).start()
+    log.info("Fundus %s serving on 127.0.0.1:%s, data in %s", __version__, port, services.data_dir)
+    return server
+
+
+def shutdown(services: Services, server):
+    server.should_exit = True
+    thread = getattr(server, "_fundus_thread", None)
+    if thread is not None:
+        thread.join(timeout=5)
+    services.ingestor.stop()
+    services.library.close()
+
+
+def notify_already_running():
+    message = "Fundus ist bereits geöffnet. / Fundus is already open."
+    if sys.platform == "win32":
+        import ctypes
+
+        ctypes.windll.user32.MessageBoxW(None, message, "Fundus", 0x40)
+    elif sys.platform == "darwin":
+        subprocess.run(["osascript", "-e", f'display dialog "{message}" buttons {{"OK"}}'], check=False)
+
+
+def run_window(url: str):
+    import webview
+
+    webview.create_window("Fundus", url, width=1280, height=840, min_size=(1000, 700), text_select=True)
+    # On Windows insist on Edge WebView2; the legacy IE engine cannot run the UI.
+    gui = "edgechromium" if sys.platform == "win32" else None
+    webview.start(gui=gui, debug=os.environ.get("FUNDUS_DEBUG") == "1")
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv if argv is not None else sys.argv[1:])
+    data = Path(args.data_dir) if args.data_dir else config.data_dir()
+    setup_logging(data)
+
+    lock = None
+    if not args.headless:
+        lock = InstanceLock(data / "fundus.lock")
+        if not lock.acquire():
+            notify_already_running()
+            return 0
+
+    services = build_services(data)
+    port = args.port or find_free_port()
+    token = args.token or secrets_module.token_urlsafe(32)
+    server = serve(services, port, token)
+    url = f"http://127.0.0.1:{port}/#token={token}"
+    try:
+        if args.headless:
+            print(f"Fundus API on http://127.0.0.1:{port}  (token: {token})", flush=True)
+            threading.Event().wait()
+        else:
+            run_window(url)
+    except KeyboardInterrupt:
+        pass
+    except Exception:
+        log.exception("window failed")
+        raise
+    finally:
+        shutdown(services, server)
+        if lock is not None:
+            lock.release()
+    return 0

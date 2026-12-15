@@ -71,7 +71,7 @@ words in `snippet` happens client-side.
 | GET | `/api/search` | `?q=<text>&limit=20` | `{ results: Hit[] }` (empty `q` → empty list) |
 | GET | `/api/settings` | – | `Settings` |
 | PUT | `/api/settings` | `{ provider?, model?, language? }` | `Settings` |
-| PUT | `/api/settings/key` | `{ provider: "anthropic" \| "openai", key: string }` | `{ ok: true }` or `400 { ok: false, error: string }` (key is checked against the provider before it is stored) |
+| PUT | `/api/settings/key` | `{ provider: "anthropic" \| "openai", key: string }` | `{ ok: true }` or `400 { ok: false, code: AskErrorCode, error: string }` (key is checked against the provider before it is stored) |
 | DELETE | `/api/settings/key/{provider}` | – | `204` |
 | GET | `/api/models` | `?provider=anthropic\|openai` | `{ models: Array<{ id: string, name: string }> }` (needs a stored key; `400 {error}` otherwise) |
 | POST | `/api/ask` | `{ question: string, history?: Array<{ role: "user" \| "assistant", content: string }> }` | `text/event-stream`, see below |
@@ -96,7 +96,15 @@ Server-sent events over a POST response (the UI reads it with `fetch` +
 | `sources` | `Array<Hit & { n: number }>` (`n` = 1-based citation number) | first, before any text |
 | `delta` | `{ text: string }` | answer text, many times |
 | `done` | `{}` | end of answer |
-| `error` | `{ message: string, code: "no_key" \| "no_provider" \| "auth" \| "rate_limit" \| "provider" }` | instead of / after deltas |
+| `error` | `{ message: string, code: AskErrorCode }` | instead of / after deltas |
+
+```ts
+// no_provider/no_key → send the user to Settings; auth = key rejected; model = the chosen model is not
+// available for this key (pick another in Settings); rate_limit = too many requests or provider
+// overloaded, try again shortly; network = no internet connection; refusal = the AI declined to
+// answer; provider = any other provider error. `message` is technical detail for the log, not for display.
+type AskErrorCode = "no_provider" | "no_key" | "auth" | "model" | "rate_limit" | "network" | "refusal" | "provider";
+```
 
 The answer cites sources inline as `[1]`, `[2]` … matching `n`. If nothing
 relevant was found the stream still sends `sources` (empty) and an answer that
