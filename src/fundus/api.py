@@ -27,7 +27,8 @@ from .ingest import Ingestor, UnsupportedFile
 
 log = logging.getLogger(__name__)
 
-ASK_SOURCES = 8
+# Passages per question: normal reads enough for most answers; thorough suits answers spread over a manual.
+ANSWER_DEPTH = {"normal": 12, "thorough": 30}
 CONVERT_FOR_DISPLAY = {".heic", ".heif", ".tif", ".tiff"}
 WEB_TYPES = (
     ("text/javascript", ".js"),
@@ -46,6 +47,7 @@ class SettingsUpdate(BaseModel):
     model: str | None = Field(default=None, max_length=200)
     language: Literal["auto", "de", "en"] | None = None
     monthly_limit_usd: float | None = Field(default=None, ge=0, le=100_000)
+    answer_depth: Literal["normal", "thorough"] | None = None
 
 
 class KeyUpdate(BaseModel):
@@ -53,14 +55,9 @@ class KeyUpdate(BaseModel):
     key: str = Field(min_length=1, max_length=500)
 
 
-class Turn(BaseModel):
-    role: Literal["user", "assistant"]
-    content: str = Field(max_length=20000)
-
-
 class AskRequest(BaseModel):
     question: str = Field(min_length=1, max_length=4000)
-    history: list[Turn] = Field(default_factory=list)
+    conversation_id: int | None = None
 
 
 def is_supported(name: str) -> bool:
@@ -127,6 +124,7 @@ def create_app(
             "has_key": {p: secrets.get(p) is not None for p in llm.PROVIDERS},
             "default_models": dict(llm.DEFAULT_MODELS),
             "monthly_limit_usd": monthly_limit(),
+            "answer_depth": library.get_setting("answer_depth") or "normal",
         }
 
     def monthly_limit() -> float | None:
@@ -309,7 +307,9 @@ def create_app(
     def ask(request: AskRequest):
         provider = library.get_setting("provider")
         model = library.get_setting("model")
-        history = [t.model_dump() for t in request.history]
+        conversation_id = request.conversation_id
+        history = library.conversation_history(conversation_id) if conversation_id is not None else []
+        depth = ANSWER_DEPTH.get(library.get_setting("answer_depth") or "normal", ANSWER_DEPTH["normal"])
 
         def events() -> Iterator[str]:
             if provider not in llm.PROVIDERS:
@@ -326,13 +326,15 @@ def create_app(
                 )
                 return
             previous = [t["content"] for t in history if t["role"] == "user"][-1:]
-            hits = retrieve(" ".join([*previous, request.question]), ASK_SOURCES)
-            yield _event("sources", [{**asdict(h), "n": n} for n, h in enumerate(hits, start=1)])
-            reported = []
+            hits = retrieve(" ".join([*previous, request.question]), depth)
+            sources = [{**asdict(h), "n": n} for n, h in enumerate(hits, start=1)]
+            yield _event("sources", sources)
+            reported, parts = [], []
             try:
                 for text in llm.stream_answer(
                     provider, model, key, request.question, hits, history, on_usage=reported.append
                 ):
+                    parts.append(text)
                     yield _event("delta", {"text": text})
             except llm.LlmError as exc:
                 yield _event("error", {"code": exc.code, "message": str(exc)})
@@ -342,15 +344,55 @@ def create_app(
                 yield _event("error", {"code": "provider", "message": type(exc).__name__})
                 return
             usage = reported[-1] if reported else None
+            answer = "".join(parts)
+            saved_id, title = library.save_exchange(
+                conversation_id,
+                request.question,
+                answer,
+                sources=sources,
+                usage=usage,
+                vectors=embedder.embed_passages([request.question, answer]),
+            )
             if usage is not None:
-                library.record_usage("answer", provider, usage)
-            yield _event("done", {"usage": usage.public() if usage else None})
+                library.record_usage("answer", provider, usage, conversation_id=saved_id)
+            yield _event(
+                "done",
+                {"conversation_id": saved_id, "title": title, "usage": usage.public() if usage else None},
+            )
 
         return StreamingResponse(
             events(),
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
+
+    # -- conversations -----------------------------------------------------------------------------
+
+    @app.get("/api/conversations")
+    def conversations(q: str = "", limit: int = Query(50, ge=1, le=500)):
+        if q.strip():
+            found = library.search_conversations(q, embedder.embed_query(q), limit=limit)
+        else:
+            found = library.list_conversations(limit=limit)
+        return {"conversations": found}
+
+    @app.get("/api/conversations/{conversation_id}")
+    def conversation(conversation_id: int):
+        found = library.get_conversation(conversation_id)
+        if found is None:
+            return JSONResponse({"error": "not found"}, status_code=404)
+        return found
+
+    @app.delete("/api/conversations/{conversation_id}")
+    def delete_conversation(conversation_id: int):
+        if not library.delete_conversation(conversation_id):
+            return JSONResponse({"error": "not found"}, status_code=404)
+        return Response(status_code=204)
+
+    @app.delete("/api/conversations")
+    def delete_all_conversations():
+        library.delete_all_conversations()
+        return Response(status_code=204)
 
     # -- UI ----------------------------------------------------------------------------------------
 

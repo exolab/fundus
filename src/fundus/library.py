@@ -1,5 +1,6 @@
 """SQLite store for documents, chunks, full-text and vector indexes, and hybrid search."""
 
+import json
 import re
 import sqlite3
 import threading
@@ -12,6 +13,12 @@ import sqlite_vec
 
 RRF_K = 60
 CANDIDATES = 50
+TITLE_CHARS = 60
+# Conversation search: meaning-only matches must be close to the best one and close in absolute terms,
+# else every conversation "matches a little". Tuned on multilingual-e5 distances (related ≈ 0.12–0.19,
+# unrelated ≥ 0.17).
+VECTOR_MARGIN = 0.025
+VECTOR_MAX_DISTANCE = 0.19
 
 STOPWORDS = set(
     """
@@ -116,6 +123,24 @@ create table if not exists usage (
     document_id integer
 );
 create index if not exists usage_by_time on usage(created_at);
+create table if not exists conversations (
+    id integer primary key,
+    title text not null,
+    created_at text not null,
+    updated_at text not null
+);
+create table if not exists messages (
+    id integer primary key,
+    conversation_id integer not null references conversations(id) on delete cascade,
+    ord integer not null,
+    role text not null,
+    content text not null,
+    sources text,                       -- JSON snapshot of the cited passages
+    usage text,                         -- JSON
+    created_at text not null
+);
+create index if not exists messages_by_conversation on messages(conversation_id, ord);
+create virtual table if not exists messages_fts using fts5(content, tokenize='trigram remove_diacritics 1');
 """
 
 DOC_COLUMNS = (
@@ -226,13 +251,15 @@ class Library:
         with self._write_lock, db:
             if current is not None and current != f"{self.embedder_name}:{self.dim}":
                 db.execute("drop table if exists vec_chunks")
+                db.execute("drop table if exists vec_messages")
                 db.execute("delete from chunks_fts")
                 db.execute("delete from chunks")
                 db.execute("update documents set status='queued', progress=0, chunk_count=0, error=null")
-            db.execute(
-                "create virtual table if not exists vec_chunks using "
-                f"vec0(embedding float[{int(self.dim)}] distance_metric=cosine)"
-            )
+            for table in ("vec_chunks", "vec_messages"):
+                db.execute(
+                    f"create virtual table if not exists {table} using "
+                    f"vec0(embedding float[{int(self.dim)}] distance_metric=cosine)"
+                )
             db.execute(
                 "insert into meta(key, value) values ('embed_model', ?) "
                 "on conflict(key) do update set value=excluded.value",
@@ -465,6 +492,202 @@ class Library:
             "estimated": bool(totals[2]),
             "months": months,
         }
+
+    # -- conversations -------------------------------------------------------------------------------
+
+    @staticmethod
+    def _title(question: str) -> str:
+        text = " ".join(question.split())
+        if len(text) <= TITLE_CHARS:
+            return text
+        cut = text[:TITLE_CHARS].rsplit(" ", 1)[0] or text[:TITLE_CHARS]
+        return cut.rstrip(" ,;:.-–") + "…"
+
+    def save_exchange(
+        self, conversation_id, question: str, answer: str, sources, usage, vectors
+    ) -> tuple[int, str]:
+        """Store a question with its answer; starts a conversation when the id is None or unknown."""
+        db = self._db()
+        now = datetime.now(UTC).isoformat(timespec="seconds")
+        with self._write_lock, db:
+            row = None
+            if conversation_id is not None:
+                row = db.execute(
+                    "select id, title from conversations where id = ?", (conversation_id,)
+                ).fetchone()
+            if row is None:
+                title = self._title(question)
+                conversation_id = db.execute(
+                    "insert into conversations(title, created_at, updated_at) values (?,?,?)",
+                    (title, now, now),
+                ).lastrowid
+            else:
+                title = row["title"]
+                db.execute("update conversations set updated_at = ? where id = ?", (now, conversation_id))
+            ord_ = db.execute(
+                "select coalesce(max(ord) + 1, 0) from messages where conversation_id = ?", (conversation_id,)
+            ).fetchone()[0]
+            usage_json = json.dumps(usage.public() if hasattr(usage, "public") else usage) if usage else None
+            for offset, (role, content, src, use) in enumerate(
+                (("user", question, None, None), ("assistant", answer, sources, usage_json))
+            ):
+                message_id = db.execute(
+                    "insert into messages(conversation_id, ord, role, content, sources, usage, created_at) "
+                    "values (?,?,?,?,?,?,?)",
+                    (
+                        conversation_id, ord_ + offset, role, content,
+                        json.dumps(src, ensure_ascii=False) if src is not None else None, use, now,
+                    ),
+                ).lastrowid  # fmt: skip
+                db.execute("insert into messages_fts(rowid, content) values (?, ?)", (message_id, content))
+                db.execute(
+                    "insert into vec_messages(rowid, embedding) values (?, ?)",
+                    (message_id, sqlite_vec.serialize_float32(np.asarray(vectors[offset], dtype=np.float32))),
+                )
+        return conversation_id, title
+
+    def conversation_history(self, conversation_id: int) -> list[dict]:
+        rows = (
+            self._db()
+            .execute(
+                "select role, content from messages where conversation_id = ? order by ord",
+                (conversation_id,),
+            )
+            .fetchall()
+        )
+        return [{"role": r["role"], "content": r["content"]} for r in rows]
+
+    def get_conversation(self, conversation_id: int) -> dict | None:
+        db = self._db()
+        row = db.execute("select * from conversations where id = ?", (conversation_id,)).fetchone()
+        if row is None:
+            return None
+        messages = [
+            {
+                "role": m["role"],
+                "content": m["content"],
+                "created_at": m["created_at"],
+                "sources": json.loads(m["sources"]) if m["sources"] else None,
+                "usage": json.loads(m["usage"]) if m["usage"] else None,
+            }
+            for m in db.execute(
+                "select * from messages where conversation_id = ? order by ord", (conversation_id,)
+            )
+        ]
+        return {**dict(row), "messages": messages}
+
+    def _summaries(self, ids: list[int], snippets: dict[int, str] | None = None) -> list[dict]:
+        if not ids:
+            return []
+        placeholders = ",".join("?" * len(ids))
+        rows = (
+            self._db()
+            .execute(
+                "select c.id, c.title, c.updated_at, "
+                "(select count(*) from messages m where m.conversation_id = c.id) as messages, "
+                "(select content from messages m where m.conversation_id = c.id and m.role = 'assistant' "
+                " order by ord desc limit 1) as last_answer "
+                f"from conversations c where c.id in ({placeholders})",
+                ids,
+            )
+            .fetchall()
+        )
+        by_id = {r["id"]: r for r in rows}
+        return [
+            {
+                "id": i,
+                "title": by_id[i]["title"],
+                "updated_at": by_id[i]["updated_at"],
+                "messages": by_id[i]["messages"],
+                "snippet": (snippets or {}).get(i)
+                or make_snippet(by_id[i]["last_answer"] or "", [], width=160),
+            }
+            for i in ids
+            if i in by_id
+        ]
+
+    def list_conversations(self, limit: int = 50) -> list[dict]:
+        ids = [
+            r[0]
+            for r in self._db().execute(
+                "select id from conversations order by updated_at desc, id desc limit ?", (limit,)
+            )
+        ]
+        return self._summaries(ids)
+
+    def search_conversations(self, query: str, query_vector: np.ndarray, limit: int = 50) -> list[dict]:
+        db = self._db()
+        terms = query_terms(query)
+        scores: dict[int, float] = {}
+        if terms:
+            stems = list(dict.fromkeys(search_stem(t) for t in terms))
+            rows = db.execute(
+                "select rowid from messages_fts where messages_fts match ? "
+                "order by bm25(messages_fts) limit ?",
+                (" OR ".join(f'"{t}"' for t in stems), CANDIDATES),
+            ).fetchall()
+            for rank, row in enumerate(rows):
+                scores[row[0]] = scores.get(row[0], 0) + 1 / (RRF_K + rank)
+        rows = db.execute(
+            "select rowid, distance from vec_messages where embedding match ? and k = ? order by distance",
+            (sqlite_vec.serialize_float32(np.asarray(query_vector, dtype=np.float32)), CANDIDATES),
+        ).fetchall()
+        if rows:
+            cutoff = min(rows[0]["distance"] + VECTOR_MARGIN, VECTOR_MAX_DISTANCE)
+            for rank, row in enumerate(r for r in rows if r["distance"] <= cutoff):
+                scores[row[0]] = scores.get(row[0], 0) + 1 / (RRF_K + rank)
+        if not scores:
+            return []
+        placeholders = ",".join("?" * len(scores))
+        messages = db.execute(
+            f"select id, conversation_id, content from messages where id in ({placeholders})", list(scores)
+        ).fetchall()
+        best: dict[int, tuple[float, str]] = {}
+        for m in messages:
+            score = scores[m["id"]]
+            if m["conversation_id"] not in best or score > best[m["conversation_id"]][0]:
+                best[m["conversation_id"]] = (score, m["content"])
+        ranked = sorted(best, key=lambda c: best[c][0], reverse=True)[:limit]
+        stems = [search_stem(t) for t in terms]
+        return self._summaries(ranked, {c: make_snippet(best[c][1], stems, width=160) for c in ranked})
+
+    def _delete_message_index(self, db, where: str, params):
+        for (message_id,) in db.execute(f"select id from messages where {where}", params).fetchall():
+            db.execute("delete from messages_fts where rowid = ?", (message_id,))
+            db.execute("delete from vec_messages where rowid = ?", (message_id,))
+
+    def delete_conversation(self, conversation_id: int) -> bool:
+        db = self._db()
+        with self._write_lock, db:
+            self._delete_message_index(db, "conversation_id = ?", (conversation_id,))
+            db.execute("delete from messages where conversation_id = ?", (conversation_id,))
+            return db.execute("delete from conversations where id = ?", (conversation_id,)).rowcount > 0
+
+    def delete_all_conversations(self):
+        db = self._db()
+        with self._write_lock, db:
+            db.execute("delete from messages_fts")
+            db.execute("delete from vec_messages")
+            db.execute("delete from messages")
+            db.execute("delete from conversations")
+
+    def reembed_messages(self, embedder) -> int:
+        """Embed messages that have no vector yet (e.g. after the embedding model changed)."""
+        db = self._db()
+        missing = db.execute(
+            "select m.id, m.content from messages m "
+            "left join vec_messages v on v.rowid = m.id where v.rowid is null"
+        ).fetchall()
+        for start in range(0, len(missing), 32):
+            batch = missing[start : start + 32]
+            vectors = embedder.embed_passages([m["content"] for m in batch])
+            with self._write_lock, db:
+                for m, vector in zip(batch, vectors, strict=True):
+                    db.execute(
+                        "insert into vec_messages(rowid, embedding) values (?, ?)",
+                        (m["id"], sqlite_vec.serialize_float32(np.asarray(vector, dtype=np.float32))),
+                    )
+        return len(missing)
 
     # -- search ------------------------------------------------------------------------------------
 

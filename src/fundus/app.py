@@ -166,8 +166,16 @@ def serve(services: Services, port: int, token: str):
     server._fundus_thread = thread  # type: ignore[attr-defined]
 
     services.ingestor.start()
-    if hasattr(services.embedder, "load"):
-        threading.Thread(target=services.embedder.load, name="fundus-warmup", daemon=True).start()
+
+    def warm_up():
+        if hasattr(services.embedder, "load"):
+            services.embedder.load()
+        try:
+            services.library.reembed_messages(services.embedder)
+        except Exception:
+            log.exception("could not re-index saved conversations")
+
+    threading.Thread(target=warm_up, name="fundus-warmup", daemon=True).start()
     log.info("Fundus %s serving on 127.0.0.1:%s, data in %s", __version__, port, services.data_dir)
     return server
 

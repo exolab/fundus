@@ -194,6 +194,7 @@ def test_default_settings(client):
         "has_key": {"anthropic": False, "openai": False},
         "default_models": {"anthropic": "claude-opus-5-5", "openai": "gpt-5-mini"},
         "monthly_limit_usd": None,
+        "answer_depth": "normal",
     }
 
 
@@ -263,23 +264,23 @@ def test_ask_without_provider_or_key_explains_why(client, secrets):
     assert sse(client.post("/api/ask", json={"question": "Frage"}))[-1][1]["code"] == "no_key"
 
 
-def test_ask_streams_sources_then_answer(client, ingestor, secrets, make_pdf, monkeypatch):
+def test_ask_streams_sources_then_answer_and_saves_the_conversation(
+    client, ingestor, secrets, make_pdf, monkeypatch
+):
     upload(client, ("Golf.pdf", make_pdf(["Zum Reifenwechsel die Radmuttern lösen."]).read_bytes()))
     ingestor.process_next()
-    client.put("/api/settings", json={"provider": "anthropic"})
-    secrets.set("anthropic", "sk-ant")
-    seen = {}
+    configure_claude(client, secrets)
+    calls = []
 
     def fake_stream(provider, model, key, question, hits, history, on_usage=None):
-        seen.update(provider=provider, model=model, key=key, question=question, hits=hits, history=history)
+        calls.append({"key": key, "model": model, "question": question, "hits": hits, "history": history})
         yield "Lösen Sie "
         yield "die Radmuttern [1]."
         on_usage(make_usage("claude-opus-5-5", 5200, 640))
 
     monkeypatch.setattr(api_module.llm, "stream_answer", fake_stream)
-    history = [{"role": "user", "content": "Vorher"}, {"role": "assistant", "content": "Antwort"}]
 
-    response = client.post("/api/ask", json={"question": "Wie wechsle ich den Reifen?", "history": history})
+    response = client.post("/api/ask", json={"question": "Wie wechsle ich den Reifen?"})
 
     assert response.headers["content-type"].startswith("text/event-stream")
     events = sse(response)
@@ -287,8 +288,21 @@ def test_ask_streams_sources_then_answer(client, ingestor, secrets, make_pdf, mo
     sources = events[0][1]
     assert sources[0]["n"] == 1 and sources[0]["filename"] == "Golf.pdf" and sources[0]["page"] == 1
     assert "".join(d["text"] for e, d in events if e == "delta") == "Lösen Sie die Radmuttern [1]."
-    assert seen["key"] == "sk-ant" and seen["model"] is None and seen["history"] == history
-    assert len(seen["hits"]) == len(sources)
+    done = events[-1][1]
+    assert done["title"] == "Wie wechsle ich den Reifen?"
+    assert calls[0]["key"] == "sk-ant" and calls[0]["model"] is None and calls[0]["history"] == []
+    assert len(calls[0]["hits"]) == len(sources)
+
+    sse(client.post("/api/ask", json={"question": "Und dann?", "conversation_id": done["conversation_id"]}))
+
+    assert calls[1]["history"] == [
+        {"role": "user", "content": "Wie wechsle ich den Reifen?"},
+        {"role": "assistant", "content": "Lösen Sie die Radmuttern [1]."},
+    ]
+    conversation = client.get(f"/api/conversations/{done['conversation_id']}").json()
+    assert [m["role"] for m in conversation["messages"]] == ["user", "assistant", "user", "assistant"]
+    assert conversation["messages"][1]["sources"][0]["filename"] == "Golf.pdf"
+    assert conversation["messages"][1]["usage"]["cost_usd"] == 0.0336
 
 
 def test_ask_reports_provider_errors_after_partial_answer(client, secrets, monkeypatch):
@@ -485,3 +499,67 @@ def test_monthly_limit_stops_asking(client, library, secrets, monkeypatch):
 def test_monthly_limit_validation(client):
     assert client.put("/api/settings", json={"monthly_limit_usd": -1}).status_code == 422
     assert client.put("/api/settings", json={"monthly_limit_usd": None}).json()["monthly_limit_usd"] is None
+
+
+# -- conversations -------------------------------------------------------------------------------
+
+
+def answer_with(monkeypatch, text="Antwort"):
+    def answering(*args, on_usage=None, **kwargs):
+        yield text
+        on_usage(make_usage("claude-opus-5-5", 1000, 100))
+
+    monkeypatch.setattr(api_module.llm, "stream_answer", answering)
+
+
+def test_conversations_can_be_listed_searched_opened_and_deleted(client, secrets, monkeypatch):
+    configure_claude(client, secrets)
+    answer_with(monkeypatch, "Zuerst die Radmuttern lösen.")
+    tire = sse(client.post("/api/ask", json={"question": "Wie wechsle ich den Reifen?"}))[-1][1][
+        "conversation_id"
+    ]
+    answer_with(monkeypatch, "5W-30.")
+    oil = sse(client.post("/api/ask", json={"question": "Welches Öl?"}))[-1][1]["conversation_id"]
+
+    listed = client.get("/api/conversations").json()["conversations"]
+    assert [c["id"] for c in listed] == [oil, tire]
+    found = client.get("/api/conversations", params={"q": "Radmuttern"}).json()["conversations"]
+    assert [c["id"] for c in found] == [tire]
+    assert client.get("/api/conversations/999").status_code == 404
+
+    assert client.delete(f"/api/conversations/{tire}").status_code == 204
+    assert [c["id"] for c in client.get("/api/conversations").json()["conversations"]] == [oil]
+    assert client.delete("/api/conversations").status_code == 204
+    assert client.get("/api/conversations").json() == {"conversations": []}
+
+
+def test_nothing_is_saved_when_the_answer_fails(client, secrets, monkeypatch):
+    configure_claude(client, secrets)
+
+    def failing(*args, **kwargs):
+        yield "Teil"
+        raise LlmError("network", "offline")
+
+    monkeypatch.setattr(api_module.llm, "stream_answer", failing)
+
+    sse(client.post("/api/ask", json={"question": "Frage"}))
+
+    assert client.get("/api/conversations").json() == {"conversations": []}
+
+
+def test_answer_depth_controls_how_many_passages_are_read(client, library, secrets, monkeypatch):
+    configure_claude(client, secrets)
+    answer_with(monkeypatch)
+    limits = []
+    original = library.search
+    monkeypatch.setattr(
+        library, "search", lambda q, v, limit=20: (limits.append(limit), original(q, v, limit))[1]
+    )
+
+    assert client.get("/api/settings").json()["answer_depth"] == "normal"
+    sse(client.post("/api/ask", json={"question": "Frage"}))
+    client.put("/api/settings", json={"answer_depth": "thorough"})
+    sse(client.post("/api/ask", json={"question": "Frage"}))
+
+    assert limits == [12, 30]
+    assert client.put("/api/settings", json={"answer_depth": "deep"}).status_code == 422
