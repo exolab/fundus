@@ -55,6 +55,12 @@ class SettingsUpdate(BaseModel):
     language: Literal["auto", "de", "en"] | None = None
     monthly_limit_usd: float | None = Field(default=None, ge=0, le=100_000)
     answer_depth: Literal["normal", "thorough"] | None = None
+    describe_pictures: Literal["off", "ask", "always"] | None = None
+    picture_model: str | None = Field(default=None, max_length=200)
+
+
+class PictureIds(BaseModel):
+    ids: list[int] = Field(max_length=10_000)
 
 
 class KeyUpdate(BaseModel):
@@ -111,6 +117,7 @@ def create_app(
     scratch_dir: Path,
     open_file: Callable[[Path], None] = open_with_os,
     downloads_dir: Path | None = None,
+    pictures_worker=None,
 ) -> FastAPI:
     # Python's mimetypes reads the Windows registry, which sometimes maps .js to text/plain;
     # WebView2 then refuses to run the UI's scripts.
@@ -138,11 +145,12 @@ def create_app(
             "default_models": dict(llm.DEFAULT_MODELS),
             "monthly_limit_usd": monthly_limit(),
             "answer_depth": library.get_setting("answer_depth") or "normal",
+            "describe_pictures": library.get_setting("describe_pictures") or "ask",
+            "picture_model": library.get_setting("picture_model"),
         }
 
     def monthly_limit() -> float | None:
-        value = library.get_setting("monthly_limit_usd")
-        return float(value) if value not in (None, "") else None
+        return library.monthly_limit()
 
     def document_or_404(doc_id: int):
         doc = library.get_document(doc_id)
@@ -272,6 +280,47 @@ def create_app(
     def search(q: str = "", limit: int = Query(20, ge=1, le=100)):
         hits = retrieve(q, limit, VECTOR_MARGIN, VECTOR_MAX_DISTANCE)
         return {"results": [asdict(h) for h in hits]}
+
+    # -- pictures ----------------------------------------------------------------------------------
+
+    def picture_target() -> tuple[str | None, str]:
+        provider = library.get_setting("provider")
+        if provider not in llm.PROVIDERS:
+            return None, ""
+        model = (
+            library.get_setting("picture_model")
+            or library.get_setting("model")
+            or llm.DEFAULT_MODELS[provider]
+        )
+        return provider, model
+
+    @app.get("/api/pictures/estimate")
+    def picture_estimate(ids: str = ""):
+        from .pictures import estimate_cost
+
+        wanted = [int(i) for i in ids.split(",") if i.strip().isdigit()]
+        docs = [d for d in (library.get_document(i) for i in wanted) if d is not None]
+        pictures = sum(max(0, d.pictures - d.pictures_done) for d in docs)
+        provider, model = picture_target()
+        cost = estimate_cost(model, pictures)[0] if provider else None
+        return {"pictures": pictures, "cost_usd": cost, "model": model, "provider": provider}
+
+    @app.post("/api/pictures/describe")
+    def describe_pictures(request: PictureIds):
+        provider, _ = picture_target()
+        if provider is None:
+            return JSONResponse({"code": "no_provider"}, status_code=400)
+        if secrets.get(provider) is None:
+            return JSONResponse({"code": "no_key"}, status_code=400)
+        queued = library.queue_pictures(request.ids)
+        if pictures_worker is not None:
+            pictures_worker.wake()
+        return {"queued": queued}
+
+    @app.post("/api/pictures/skip")
+    def skip_pictures(request: PictureIds):
+        library.skip_pictures(request.ids)
+        return Response(status_code=204)
 
     # -- costs -------------------------------------------------------------------------------------
 

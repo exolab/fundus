@@ -196,6 +196,8 @@ def test_default_settings(client):
         "default_models": {"anthropic": "claude-opus-5-5", "openai": "gpt-5-mini"},
         "monthly_limit_usd": None,
         "answer_depth": "normal",
+        "describe_pictures": "ask",
+        "picture_model": None,
     }
 
 
@@ -600,3 +602,60 @@ def test_search_hides_unrelated_meaning_only_matches(client, ingestor):
     hits = client.get("/api/search", params={"q": "Lasagne"}).json()["results"]
 
     assert [h["filename"] for h in hits] == ["Lasagne.txt"]
+
+
+# -- pictures ------------------------------------------------------------------------------------
+
+
+def figure_pdf_bytes(tmp_path, pages=2):
+    from fpdf import FPDF
+    from PIL import Image
+
+    pdf = FPDF()
+    pdf.set_font("Helvetica", size=12)
+    for i in range(pages):
+        pdf.add_page()
+        pdf.multi_cell(0, 6, f"Seite {i + 1} mit einer Abbildung.")
+        pdf.image(Image.new("RGB", (600, 400), (30, 90, 160)), x=30, y=40, w=150)
+    path = tmp_path / "fig.pdf"
+    pdf.output(str(path))
+    return path.read_bytes()
+
+
+def test_picture_settings_default_to_asking(client):
+    settings = client.get("/api/settings").json()
+
+    assert (settings["describe_pictures"], settings["picture_model"]) == ("ask", None)
+    assert (
+        client.put("/api/settings", json={"describe_pictures": "always"}).json()["describe_pictures"]
+        == "always"
+    )
+    assert client.put("/api/settings", json={"describe_pictures": "sometimes"}).status_code == 422
+
+
+def test_picture_estimate_describe_and_skip(client, ingestor, secrets, tmp_path):
+    doc_id = upload(client, ("fig.pdf", figure_pdf_bytes(tmp_path))).json()["results"][0]["document"]["id"]
+    ingestor.process_next()
+    doc = next(d for d in client.get("/api/documents").json() if d["id"] == doc_id)
+    assert (doc["pictures"], doc["pictures_status"]) == (2, "pending")
+
+    assert client.post("/api/pictures/describe", json={"ids": [doc_id]}).json() == {"code": "no_provider"}
+    configure_claude(client, secrets)
+    estimate = client.get("/api/pictures/estimate", params={"ids": str(doc_id)}).json()
+    assert (estimate["pictures"], estimate["model"], estimate["provider"]) == (
+        2,
+        "claude-opus-5-5",
+        "anthropic",
+    )
+    assert estimate["cost_usd"] > 0
+
+    assert client.post("/api/pictures/describe", json={"ids": [doc_id]}).json() == {"queued": 1}
+    assert (
+        next(d for d in client.get("/api/documents").json() if d["id"] == doc_id)["pictures_status"]
+        == "queued"
+    )
+    assert client.post("/api/pictures/skip", json={"ids": [doc_id]}).status_code == 204
+    assert (
+        next(d for d in client.get("/api/documents").json() if d["id"] == doc_id)["pictures_status"]
+        == "skipped"
+    )

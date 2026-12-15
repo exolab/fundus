@@ -28,6 +28,7 @@ class Services:
     embedder: object
     secrets: object
     scratch_dir: Path
+    pictures: object = None
 
 
 def parse_args(argv: list[str] | None) -> argparse.Namespace:
@@ -111,6 +112,7 @@ def setup_logging(data_dir: Path):
 
 
 def build_services(data_dir: Path, embedder=None, ocr=None, secrets=None) -> Services:
+    from .describer import PictureWorker
     from .embed import E5Embedder
     from .extract.ocr import RapidOcr
     from .ingest import Ingestor
@@ -125,8 +127,48 @@ def build_services(data_dir: Path, embedder=None, ocr=None, secrets=None) -> Ser
 
     embedder = embedder or E5Embedder(config.model_dir())
     library = Library(data_dir / "fundus.db", embedder_name=embedder.name, dim=embedder.dim)
-    ingestor = Ingestor(library, files, embedder, ocr or RapidOcr())
-    return Services(data_dir, library, ingestor, embedder, secrets or KeyringSecrets(), scratch)
+    secrets = secrets or KeyringSecrets()
+    ingestor = Ingestor(
+        library, files, embedder, ocr or RapidOcr(), picture_mode=picture_mode(library, secrets)
+    )
+    pictures = PictureWorker(
+        library, ingestor, embedder, make_describer(library, secrets), library.monthly_limit
+    )
+    return Services(data_dir, library, ingestor, embedder, secrets, scratch, pictures)
+
+
+def picture_mode(library, secrets):
+    """The describe_pictures setting; "always" only takes effect once a provider and key exist."""
+
+    def mode() -> str:
+        value = library.get_setting("describe_pictures") or "ask"
+        provider = library.get_setting("provider")
+        if value == "always" and (provider is None or secrets.get(provider) is None):
+            return "ask"
+        return value
+
+    return mode
+
+
+def make_describer(library, secrets):
+    def describe(image, filename, page):
+        from . import llm
+        from .pictures import prepare_jpeg
+
+        provider = library.get_setting("provider")
+        if provider not in llm.PROVIDERS:
+            raise llm.LlmError("no_provider")
+        key = secrets.get(provider)
+        if key is None:
+            raise llm.LlmError("no_key")
+        model = library.get_setting("picture_model") or library.get_setting("model")
+        language = "en" if library.get_setting("language") == "en" else "de"
+        text, usage = llm.describe_picture(
+            provider, model, key, prepare_jpeg(image), filename, page, language
+        )
+        return text, provider, usage
+
+    return describe
 
 
 def serve(services: Services, port: int, token: str):
@@ -143,6 +185,7 @@ def serve(services: Services, port: int, token: str):
         allowed_hosts={f"127.0.0.1:{port}", f"localhost:{port}"},
         static_dir=config.static_dir(),
         scratch_dir=services.scratch_dir,
+        pictures_worker=services.pictures,
     )
     server = uvicorn.Server(
         uvicorn.Config(
@@ -166,6 +209,8 @@ def serve(services: Services, port: int, token: str):
     server._fundus_thread = thread  # type: ignore[attr-defined]
 
     services.ingestor.start()
+    if services.pictures is not None:
+        services.pictures.start()
 
     def warm_up():
         if hasattr(services.embedder, "load"):
@@ -186,6 +231,8 @@ def shutdown(services: Services, server):
     if thread is not None:
         thread.join(timeout=5)
     services.ingestor.stop()
+    if services.pictures is not None:
+        services.pictures.stop()
     services.library.close()
 
 

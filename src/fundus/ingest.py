@@ -4,9 +4,10 @@ import hashlib
 import logging
 import sqlite3
 import threading
+from collections.abc import Callable
 from pathlib import Path
 
-from .chunk import chunk_sections
+from .chunk import Chunk, chunk_sections
 from .embed import Embedder
 from .extract import ExtractionError, Ocr, detect_kind, extract
 from .library import Document, Library
@@ -26,11 +27,19 @@ class DocumentGone(Exception):
 
 
 class Ingestor:
-    def __init__(self, library: Library, files_dir: Path, embedder: Embedder, ocr: Ocr):
+    def __init__(
+        self,
+        library: Library,
+        files_dir: Path,
+        embedder: Embedder,
+        ocr: Ocr,
+        picture_mode: Callable[[], str] = lambda: "ask",
+    ):
         self.library = library
         self.files_dir = files_dir
         self.embedder = embedder
         self.ocr = ocr
+        self.picture_mode = picture_mode  # off | ask | always (always only when a provider and key are set)
         self._wake = threading.Event()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -111,6 +120,33 @@ class Ingestor:
         except sqlite3.IntegrityError as exc:  # deleted between the check and the write
             raise DocumentGone() from exc
         self.library.set_status(doc.id, "ready", progress=1.0, pages=extraction.pages)
+        self._register_pictures(doc)
+
+    def _register_pictures(self, doc: Document):
+        from .pictures import find_pictures
+
+        keys = {p.key for p in find_pictures(self.path_of(doc), doc.kind)}
+        described = {d["key"] for d in self.library.picture_descriptions(doc.id)} & keys
+        if described:
+            self.index_pictures(doc)  # re-indexing reuses saved descriptions: no new cost
+        if not keys:
+            status = "none"
+        elif described == keys:
+            status = "done"
+        elif doc.pictures_status in ("skipped", "error", "pending"):
+            status = doc.pictures_status  # keep the user's earlier choice
+        else:
+            status = {"off": "skipped", "always": "queued"}.get(self.picture_mode(), "pending")
+        self.library.set_pictures(doc.id, len(keys), status, done=len(described))
+
+    def index_pictures(self, doc: Document):
+        descriptions = self.library.picture_descriptions(doc.id)
+        title = Path(doc.filename).stem
+        chunks = [Chunk(text=d["text"], page=d["page"], location=d["location"]) for d in descriptions]
+        vectors = (
+            self.embedder.embed_passages([f"{title} – Bild\n{c.text}" for c in chunks]) if chunks else []
+        )
+        self.library.replace_chunks(doc.id, chunks, vectors, origin="picture")
 
     # -- background thread -------------------------------------------------------------------------
 

@@ -144,6 +144,15 @@ create table if not exists messages (
 );
 create index if not exists messages_by_conversation on messages(conversation_id, ord);
 create virtual table if not exists messages_fts using fts5(content, tokenize='trigram remove_diacritics 1');
+create table if not exists picture_descriptions (
+    document_id integer not null references documents(id) on delete cascade,
+    key text not null,                  -- stable per picture (page-3, image-<hash>, slide-2-0)
+    page integer,
+    location text not null default '',
+    text text not null,
+    created_at text not null,
+    primary key (document_id, key)
+);
 """
 
 DOC_COLUMNS = (
@@ -270,6 +279,10 @@ class Library:
             )
 
     # -- settings ----------------------------------------------------------------------------------
+
+    def monthly_limit(self) -> float | None:
+        value = self.get_setting("monthly_limit_usd")
+        return float(value) if value not in (None, "") else None
 
     def get_setting(self, key: str, default: str | None = None) -> str | None:
         row = self._db().execute("select value from meta where key = ?", (key,)).fetchone()
@@ -427,6 +440,100 @@ class Library:
             "select exists(select 1 from documents where status in ('queued', 'processing'))"
         ).fetchone()[0]
         return {"documents": documents, "chunks": chunks, "busy": bool(busy)}
+
+    # -- picture descriptions ------------------------------------------------------------------------
+
+    def _update_pictures(self, sql: str, params) -> int:
+        db = self._db()
+        with self._write_lock, db:
+            return db.execute(sql, params).rowcount
+
+    def set_pictures(self, doc_id: int, count: int, status: str, done: int = 0):
+        self._update_pictures(
+            "update documents set pictures = ?, pictures_status = ?, pictures_done = ?, "
+            "pictures_error = null "
+            "where id = ?",
+            (count, status, done, doc_id),
+        )
+
+    def queue_pictures(self, ids: list[int]) -> int:
+        marks = ",".join("?" * len(ids)) or "null"
+        return self._update_pictures(
+            "update documents set pictures_status = 'queued', pictures_error = null "
+            f"where id in ({marks}) and pictures > 0 and pictures_done < pictures "
+            "and pictures_status not in ('processing', 'queued')",
+            ids,
+        )
+
+    def skip_pictures(self, ids: list[int]) -> int:
+        marks = ",".join("?" * len(ids)) or "null"
+        return self._update_pictures(
+            f"update documents set pictures_status = 'skipped' where id in ({marks}) "
+            "and pictures_status in ('pending', 'queued', 'error')",
+            ids,
+        )
+
+    def next_picture_job(self) -> Document | None:
+        row = (
+            self._db()
+            .execute(
+                f"select {DOC_COLUMNS} from documents where pictures_status = 'queued' order by id limit 1"
+            )
+            .fetchone()
+        )
+        return self._document(row)
+
+    def requeue_interrupted_pictures(self) -> int:
+        return self._update_pictures(
+            "update documents set pictures_status = 'queued' where pictures_status = 'processing'", ()
+        )
+
+    def set_picture_status(self, doc_id: int, status: str, error: str | None = None):
+        self._update_pictures(
+            "update documents set pictures_status = ?, pictures_error = ? where id = ?",
+            (status, error, doc_id),
+        )
+
+    def set_picture_progress(self, doc_id: int, done: int):
+        self._update_pictures("update documents set pictures_done = ? where id = ?", (done, doc_id))
+
+    def finish_pictures(self, doc_id: int, status: str, error: str | None, cost: float | None):
+        self._update_pictures(
+            "update documents set pictures_status = ?, pictures_error = ?, pictures_cost_usd = ? "
+            "where id = ?",
+            (status, error, cost, doc_id),
+        )
+
+    def save_picture_description(self, doc_id: int, key: str, page: int | None, location: str, text: str):
+        self._update_pictures(
+            "insert or replace into picture_descriptions(document_id, key, page, location, text, created_at) "
+            "values (?,?,?,?,?,?)",
+            (doc_id, key, page, location, text, datetime.now(UTC).isoformat(timespec="seconds")),
+        )
+
+    def picture_descriptions(self, doc_id: int) -> list[dict]:
+        rows = (
+            self._db()
+            .execute(
+                "select key, page, location, text from picture_descriptions where document_id = ? "
+                "order by coalesce(page, 0), key",
+                (doc_id,),
+            )
+            .fetchall()
+        )
+        return [dict(r) for r in rows]
+
+    def picture_cost(self, doc_id: int) -> float | None:
+        row = (
+            self._db()
+            .execute(
+                "select count(*), sum(cost_usd is null), coalesce(sum(cost_usd), 0) from usage "
+                "where document_id = ? and purpose = 'picture'",
+                (doc_id,),
+            )
+            .fetchone()
+        )
+        return None if row[0] == 0 or row[1] else float(row[2])
 
     # -- costs -------------------------------------------------------------------------------------
 

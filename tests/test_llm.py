@@ -303,3 +303,72 @@ def test_openai_requests_and_reports_usage():
     assert client.calls[0]["stream_options"] == {"include_usage": True}
     [usage] = seen
     assert (usage.input_tokens, usage.output_tokens, usage.estimated) == (4000, 500, True)
+
+
+# -- pictures ------------------------------------------------------------------------------------
+
+
+def test_claude_describes_a_picture_with_low_effort():
+    calls = []
+    reply = SimpleNamespace(
+        content=[
+            SimpleNamespace(type="thinking", thinking=""),
+            SimpleNamespace(type="text", text="Ein Wagenheber."),
+        ],
+        stop_reason="end_turn",
+        model="claude-opus-5-5",
+        usage=SimpleNamespace(input_tokens=1700, output_tokens=300),
+    )
+    create = lambda **kwargs: (calls.append(kwargs), reply)[1]  # noqa: E731
+    client = SimpleNamespace(
+        messages=SimpleNamespace(create=create), beta=SimpleNamespace(messages=SimpleNamespace(create=create))
+    )
+
+    text, usage = llm.describe_picture(
+        "anthropic", "claude-opus-5-5", "k", b"JPEGDATA", "Handbuch.pdf", 4, "de", client=client
+    )
+
+    assert text == "Ein Wagenheber."
+    assert (usage.input_tokens, usage.output_tokens) == (1700, 300)
+    content = calls[0]["messages"][0]["content"]
+    assert content[0]["type"] == "image"
+    assert content[0]["source"] == {"type": "base64", "media_type": "image/jpeg", "data": "SlBFR0RBVEE="}
+    assert (
+        "Handbuch.pdf" in content[1]["text"] and "4" in content[1]["text"] and "Deutsch" in content[1]["text"]
+    )
+    assert calls[0]["output_config"] == {"effort": "low"}
+
+
+def test_openai_describes_a_picture_from_a_data_url():
+    calls = []
+    reply = SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(content="A jack."))],
+        model="gpt-5-mini",
+        usage=SimpleNamespace(prompt_tokens=900, completion_tokens=120),
+    )
+    client = SimpleNamespace(
+        chat=SimpleNamespace(completions=SimpleNamespace(create=lambda **kw: (calls.append(kw), reply)[1]))
+    )
+
+    text, usage = llm.describe_picture(
+        "openai", "gpt-5-mini", "k", b"JPEGDATA", "a.jpg", None, "en", client=client
+    )
+
+    assert text == "A jack."
+    assert usage.estimated is True
+    image_part = calls[0]["messages"][0]["content"][1]
+    assert image_part == {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,SlBFR0RBVEE="}}
+
+
+def test_picture_description_errors_map_to_codes():
+    def boom(**kwargs):
+        raise status_error(anthropic.AuthenticationError, 401)
+
+    client = SimpleNamespace(
+        messages=SimpleNamespace(create=boom), beta=SimpleNamespace(messages=SimpleNamespace(create=boom))
+    )
+
+    with pytest.raises(llm.LlmError) as err:
+        llm.describe_picture("anthropic", "claude-opus-5-5", "k", b"x", "a.jpg", None, "de", client=client)
+
+    assert err.value.code == "auth"

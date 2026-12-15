@@ -205,3 +205,97 @@ def list_models(provider: str, key: str, client=None) -> list[dict]:
 
 def check_key(provider: str, key: str, client=None) -> None:
     list_models(provider, key, client=client)
+
+
+PICTURE_PROMPT = """This picture comes from the document "{filename}"{page}. Describe it for a search \
+index so that someone can later find it by its content: what it shows, all visible text and labels, \
+numbers and units, parts and their names, warnings, and the steps of any procedure shown. Plain text, \
+no introduction, no markdown, at most 200 words. Write in {language}."""
+LANGUAGE_NAMES = {"de": "Deutsch (German)", "en": "English"}
+PICTURE_MAX_TOKENS = 4000  # room for brief thinking plus the description
+
+
+def _picture_prompt(filename: str, page: int | None, language: str) -> str:
+    return PICTURE_PROMPT.format(
+        filename=filename,
+        page=f", page {page}" if page is not None else "",
+        language=LANGUAGE_NAMES.get(language, LANGUAGE_NAMES["de"]),
+    )
+
+
+def describe_picture(
+    provider: str,
+    model: str | None,
+    key: str,
+    jpeg: bytes,
+    filename: str,
+    page: int | None,
+    language: str,
+    client=None,
+):
+    """Describe one picture; returns (text, Usage)."""
+    import base64
+
+    if provider not in PROVIDERS:
+        raise LlmError("no_provider", str(provider))
+    model = model or DEFAULT_MODELS[provider]
+    client = client or _client(provider, key)
+    data = base64.standard_b64encode(jpeg).decode("ascii")
+    prompt = _picture_prompt(filename, page, language)
+    try:
+        if provider == "anthropic":
+            request = {
+                "model": model,
+                "max_tokens": PICTURE_MAX_TOKENS,
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": [
+                            {
+                                "type": "image",
+                                "source": {"type": "base64", "media_type": "image/jpeg", "data": data},
+                            },
+                            {"type": "text", "text": prompt},
+                        ],
+                    }
+                ],
+            }
+            if model.startswith(EFFORT_PREFIXES):
+                request["output_config"] = {"effort": "low"}
+            if model in FALLBACK_MODELS:
+                response = client.beta.messages.create(**request, betas=[FALLBACK_BETA], fallbacks="default")
+            else:
+                response = client.messages.create(**request)
+            if getattr(response, "stop_reason", None) == "refusal":
+                raise LlmError("refusal")
+            text = "".join(b.text for b in response.content if getattr(b, "type", None) == "text").strip()
+            usage = make_usage(
+                getattr(response, "model", None) or model,
+                response.usage.input_tokens,
+                response.usage.output_tokens,
+            )
+        else:
+            response = client.chat.completions.create(
+                model=model,
+                messages=[
+                    {
+                        "role": "user",
+                        "content": [
+                            {"type": "text", "text": prompt},
+                            {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{data}"}},
+                        ],
+                    }
+                ],
+            )
+            text = (response.choices[0].message.content or "").strip()
+            usage = make_usage(
+                getattr(response, "model", None) or model,
+                response.usage.prompt_tokens,
+                response.usage.completion_tokens,
+            )
+    except LlmError:
+        raise
+    except Exception as exc:
+        log.warning("%s picture description failed: %s", provider, exc)
+        raise _map_error(exc) from exc
+    return text, usage
