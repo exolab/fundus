@@ -749,3 +749,13 @@ def test_opened_copies_are_marked_as_from_the_internet_and_removed_with_the_docu
     assert opened[0].name == "rechnungfdp.html"
     client.delete(f"/api/documents/{doc_id}")
     assert not opened[0].exists()
+
+
+def test_names_and_folders_from_uploads_and_zips_are_cleaned(client):
+    upload(client, ("rechnung‮fdp.html", b"<p>x</p>"))
+    upload(client, ("Paket.zip", zip_bytes({"z/../../‮evil\x07dir/..​/brief‮txt.html": b"<p>y</p>"})))
+
+    names = folders_of(client)
+
+    assert names["rechnungfdp.html"] == ""
+    assert names["brieftxt.html"] == "Paket/z/evildir"

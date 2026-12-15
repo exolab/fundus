@@ -192,3 +192,43 @@ def test_email_attachments_come_out_like_archive_members(tmp_path):
         ("tool.exe", "Rechnung.eml", "", None, "unsupported"),
         ("a.txt", "Rechnung.eml › Belege.zip", "Belege", b"aus dem zip", None),
     ]
+
+
+def test_nested_zips_share_one_size_budget(monkeypatch):
+    monkeypatch.setattr(archive, "MAX_TOTAL_BYTES", 1000)
+    a = make_zip({"a.txt": b"a" * 800})
+    b = make_zip({"b.txt": b"b" * 800})
+    data = make_zip({"a.zip": a, "b.zip": b})
+
+    found = members(data)
+
+    assert sum(len(d) for _, _, d, _ in found if d) <= 1000
+    assert any(error == "too_large" for *_, error in found)
+
+
+def test_nested_zips_share_one_entry_budget(monkeypatch):
+    monkeypatch.setattr(archive, "MAX_ENTRIES", 4)
+    inner = make_zip({f"{i}.txt": b"x" for i in range(3)})
+    data = make_zip({"a.zip": inner, "b.zip": make_zip({f"{i}.md": b"y" for i in range(3)})})
+
+    found = members(data)
+
+    assert len([d for _, _, d, _ in found if d]) <= 4
+    assert any(error == "too_large" for *_, error in found)
+
+
+def test_email_attachment_count_is_capped(monkeypatch):
+    from email.message import EmailMessage
+
+    from fundus.archive import iter_email_attachments
+
+    monkeypatch.setattr(archive, "MAX_ATTACHMENTS", 2)
+    msg = EmailMessage()
+    msg["Subject"] = "Viele"
+    msg.set_content("x")
+    for i in range(3):
+        msg.add_attachment(f"{i}".encode(), maintype="text", subtype="plain", filename=f"{i}.txt")
+
+    found = [(m.name, m.error) for m in iter_email_attachments(bytes(msg), "Viele.eml", supported)]
+
+    assert found == [("0.txt", None), ("1.txt", None), ("2.txt", "too_large")]

@@ -4,6 +4,7 @@ import hashlib
 import logging
 import sqlite3
 import threading
+import unicodedata
 from collections.abc import Callable
 from pathlib import Path
 
@@ -13,6 +14,13 @@ from .extract import ExtractionError, Ocr, detect_kind, extract
 from .library import Document, Library
 
 log = logging.getLogger(__name__)
+
+
+def clean_name(name: str) -> str:
+    """Drop control and format characters, e.g. a right-to-left override that makes x.html look like x.txt."""
+    cleaned = "".join(ch for ch in name if unicodedata.category(ch)[0] != "C").strip()
+    return cleaned or "Dokument"
+
 
 EXTRACT_SHARE = 0.6  # progress bar: extraction fills the first 60 %, embedding the rest
 EMBED_STEP = 16
@@ -48,6 +56,7 @@ class Ingestor:
     # -- uploads -----------------------------------------------------------------------------------
 
     def submit(self, data: bytes, filename: str, folder: str = "") -> tuple[Document, bool]:
+        filename = clean_name(Path(filename).name)
         kind = detect_kind(filename)
         if kind is None:
             raise UnsupportedFile(filename)

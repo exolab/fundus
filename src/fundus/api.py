@@ -189,9 +189,8 @@ def create_app(
             if member.error:
                 results.append({"filename": member.name, "archive": member.archive, "error": member.error})
             else:
-                results.append(
-                    submit(member.data, member.name, join_folder(folder, member.folder), member.archive)
-                )
+                target = clean_folder(join_folder(folder, member.folder))  # same rules as dropped folders
+                results.append(submit(member.data, member.name, target, member.archive))
         return results
 
     def submit_archive(fileobj, filename: str, folder: str) -> list[dict]:
