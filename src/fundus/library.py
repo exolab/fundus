@@ -19,6 +19,9 @@ TITLE_CHARS = 60
 # unrelated ≥ 0.17).
 VECTOR_MARGIN = 0.025
 VECTOR_MAX_DISTANCE = 0.19
+# Answers: looser, missing a relevant passage is worse than reading a marginal one.
+ANSWER_VECTOR_MARGIN = 0.06
+ANSWER_VECTOR_MAX_DISTANCE = 0.23
 
 STOPWORDS = set(
     """
@@ -691,7 +694,16 @@ class Library:
 
     # -- search ------------------------------------------------------------------------------------
 
-    def search(self, query: str, query_vector: np.ndarray, limit: int = 20) -> list[Hit]:
+    def search(
+        self,
+        query: str,
+        query_vector: np.ndarray,
+        limit: int = 20,
+        vector_margin: float | None = None,
+        vector_max: float | None = None,
+    ) -> list[Hit]:
+        """Hybrid search. With vector_margin/vector_max, meaning-only matches must be within the margin of
+        the best match and below the maximum distance — otherwise everything "matches a little"."""
         db = self._db()
         terms = query_terms(query)
         ranked: dict[int, float] = {}
@@ -707,9 +719,14 @@ class Library:
                 ranked[row[0]] = ranked.get(row[0], 0) + 1 / (RRF_K + rank)
 
         rows = db.execute(
-            "select rowid from vec_chunks where embedding match ? and k = ? order by distance",
+            "select rowid, distance from vec_chunks where embedding match ? and k = ? order by distance",
             (sqlite_vec.serialize_float32(np.asarray(query_vector, dtype=np.float32)), CANDIDATES),
         ).fetchall()
+        if rows and vector_margin is not None:
+            cutoff = rows[0]["distance"] + vector_margin
+            if vector_max is not None:
+                cutoff = min(cutoff, vector_max)
+            rows = [r for r in rows if r["distance"] <= cutoff]
         for rank, row in enumerate(rows):
             ranked[row[0]] = ranked.get(row[0], 0) + 1 / (RRF_K + rank)
 

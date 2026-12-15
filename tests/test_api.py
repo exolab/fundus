@@ -554,7 +554,7 @@ def test_answer_depth_controls_how_many_passages_are_read(client, library, secre
     limits = []
     original = library.search
     monkeypatch.setattr(
-        library, "search", lambda q, v, limit=20: (limits.append(limit), original(q, v, limit))[1]
+        library, "search", lambda q, v, limit=20, **kw: (limits.append(limit), original(q, v, limit, **kw))[1]
     )
 
     assert client.get("/api/settings").json()["answer_depth"] == "normal"
@@ -586,3 +586,17 @@ def test_answer_can_be_exported_as_pdf(make_client, secrets, opened, tmp_path, m
     assert opened[-1].read_bytes().startswith(b"%PDF")
     assert client.post(f"/api/conversations/{conversation_id}/export", json={"message": 0}).status_code == 400
     assert client.post("/api/conversations/999/export", json={}).status_code == 404
+
+
+def test_search_hides_unrelated_meaning_only_matches(client, ingestor):
+    upload(
+        client,
+        ("Golf.txt", b"Radmuttern loesen und Rad abnehmen."),
+        ("Lasagne.txt", b"Lasagne im Ofen backen."),
+    )
+    while ingestor.process_next():
+        pass
+
+    hits = client.get("/api/search", params={"q": "Lasagne"}).json()["results"]
+
+    assert [h["filename"] for h in hits] == ["Lasagne.txt"]

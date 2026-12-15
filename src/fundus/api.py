@@ -25,6 +25,12 @@ from . import __version__, llm
 from .archive import ArchiveError, is_archive, is_email, iter_email_attachments, iter_members, join_folder
 from .extract import detect_kind
 from .ingest import Ingestor, UnsupportedFile
+from .library import (
+    ANSWER_VECTOR_MARGIN,
+    ANSWER_VECTOR_MAX_DISTANCE,
+    VECTOR_MARGIN,
+    VECTOR_MAX_DISTANCE,
+)
 
 log = logging.getLogger(__name__)
 
@@ -255,14 +261,17 @@ def create_app(
 
     # -- search ------------------------------------------------------------------------------------
 
-    def retrieve(text: str, limit: int):
+    def retrieve(text: str, limit: int, margin: float, maximum: float):
         if not text.strip():
             return []
-        return library.search(text, embedder.embed_query(text), limit=limit)
+        return library.search(
+            text, embedder.embed_query(text), limit=limit, vector_margin=margin, vector_max=maximum
+        )
 
     @app.get("/api/search")
     def search(q: str = "", limit: int = Query(20, ge=1, le=100)):
-        return {"results": [asdict(h) for h in retrieve(q, limit)]}
+        hits = retrieve(q, limit, VECTOR_MARGIN, VECTOR_MAX_DISTANCE)
+        return {"results": [asdict(h) for h in hits]}
 
     # -- costs -------------------------------------------------------------------------------------
 
@@ -333,7 +342,12 @@ def create_app(
                 )
                 return
             previous = [t["content"] for t in history if t["role"] == "user"][-1:]
-            hits = retrieve(" ".join([*previous, request.question]), depth)
+            hits = retrieve(
+                " ".join([*previous, request.question]),
+                depth,
+                ANSWER_VECTOR_MARGIN,
+                ANSWER_VECTOR_MAX_DISTANCE,
+            )
             sources = [{**asdict(h), "n": n} for n, h in enumerate(hits, start=1)]
             yield _event("sources", sources)
             reported, parts = [], []

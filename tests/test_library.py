@@ -261,3 +261,26 @@ def test_folder_listing_includes_subfolders_but_not_lookalikes(library):
         ).id
 
     assert sorted(d.id for d in library.documents_in_folder("Auto")) == sorted([ids["a"], ids["b"]])
+
+
+def test_vector_cutoff_drops_unrelated_meaning_only_matches(library, embedder):
+    add_ready(library, embedder, "Golf.pdf", [Chunk("Radmuttern lösen und Rad abnehmen.", page=1)])
+    add_ready(library, embedder, "Lasagne.html", [Chunk("Lasagne im Ofen backen.", page=None)])
+
+    loose = library.search("Lasagne", embedder.embed_query("Lasagne"), limit=5)
+    strict = library.search(
+        "Lasagne", embedder.embed_query("Lasagne"), limit=5, vector_margin=0.025, vector_max=0.19
+    )
+
+    assert {h.filename for h in loose} == {"Golf.pdf", "Lasagne.html"}
+    assert [h.filename for h in strict] == ["Lasagne.html"]
+
+
+def test_vector_cutoff_keeps_close_meaning_matches_without_keywords(library, embedder):
+    add_ready(library, embedder, "Golf.pdf", [Chunk("Radmuttern lösen", page=1)])
+
+    hits = library.search(
+        "zzz", embedder.embed_query("Radmuttern lösen"), limit=5, vector_margin=0.025, vector_max=0.19
+    )
+
+    assert [h.filename for h in hits] == ["Golf.pdf"]
