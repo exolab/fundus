@@ -1,31 +1,33 @@
 import { useEffect, useRef } from "react";
-import { useT } from "../i18n-context";
-import { locationLabel } from "../lib/labels";
+import { useLang, useT } from "../i18n-context";
+import { exportMessageIndex } from "../lib/conversations";
+import { answerCostLine } from "../lib/costs";
 import { askErrorMessage, SETTINGS_ERROR_CODES } from "../lib/errors";
-import type { AskErrorCode, Source } from "../lib/types";
+import { locationLabel } from "../lib/labels";
+import type { ChatTurn, Source } from "../lib/types";
 import { AnswerText } from "./AnswerText";
 import { KindBadge } from "./KindBadge";
-
-export interface ChatTurn {
-  id: number;
-  question: string;
-  answer: string;
-  sources: Source[];
-  status: "waiting" | "streaming" | "done" | "error";
-  error?: AskErrorCode;
-}
+import { OriginTag } from "./OriginTag";
 
 interface Props {
   turns: ChatTurn[];
+  title: string | null;
+  /** Set once the conversation is saved; needed for PDF export. */
+  conversationId: number | null;
   onOpenSource: (source: Source, question: string) => void;
   onNew: () => void;
   onSettings: () => void;
+  /** Export one answer (by turn id) or, with null, the whole conversation. */
+  onExport: (turnId: number | null) => void;
+  exporting?: boolean;
 }
 
-export function Chat({ turns, onOpenSource, onNew, onSettings }: Props) {
+export function Chat({ turns, title, conversationId, onOpenSource, onNew, onSettings, onExport, exporting }: Props) {
   const t = useT();
+  const lang = useLang();
   const end = useRef<HTMLDivElement>(null);
   const last = turns[turns.length - 1];
+  const canExportAll = conversationId != null && turns.some((x) => x.status === "done");
 
   useEffect(() => {
     end.current?.scrollIntoView?.({ block: "end", behavior: "smooth" });
@@ -34,9 +36,17 @@ export function Chat({ turns, onOpenSource, onNew, onSettings }: Props) {
   return (
     <section className="chat">
       <div className="chat-head">
-        <button type="button" className="btn btn-quiet btn-small" onClick={onNew}>
-          {t("chat.new")}
-        </button>
+        {title && <h2 className="chat-title">{title}</h2>}
+        <div className="chat-actions">
+          {canExportAll && (
+            <button type="button" className="btn btn-quiet btn-small" onClick={() => onExport(null)} disabled={exporting}>
+              {t("export.conversation")}
+            </button>
+          )}
+          <button type="button" className="btn btn-quiet btn-small" onClick={onNew}>
+            {t("chat.new")}
+          </button>
+        </div>
       </div>
       {turns.map((turn) => {
         const open = (n: number) => {
@@ -44,6 +54,8 @@ export function Chat({ turns, onOpenSource, onNew, onSettings }: Props) {
           if (source) onOpenSource(source, turn.question);
         };
         const showSources = turn.sources.length > 0 && (turn.answer.length > 0 || turn.status === "done");
+        const cost = turn.status === "done" ? answerCostLine(turn.usage, t, lang) : "";
+        const canExport = conversationId != null && exportMessageIndex(turns, turn.id) != null;
         return (
           <article key={turn.id} className="turn">
             <p className="turn-q">
@@ -86,12 +98,28 @@ export function Chat({ turns, onOpenSource, onNew, onSettings }: Props) {
                             </span>
                             <KindBadge kind={s.kind} />
                             <span className="source-file">{s.filename}</span>
+                            <OriginTag origin={s.origin} />
                             {label && <span className="tab">{label}</span>}
                           </button>
                         </li>
                       );
                     })}
                   </ol>
+                </div>
+              )}
+              {(cost || canExport) && (
+                <div className="turn-foot">
+                  {cost && <span className="turn-cost">{cost}</span>}
+                  {canExport && (
+                    <button
+                      type="button"
+                      className="btn btn-quiet btn-small"
+                      onClick={() => onExport(turn.id)}
+                      disabled={exporting}
+                    >
+                      {t("export.answer")}
+                    </button>
+                  )}
                 </div>
               )}
             </div>

@@ -16,6 +16,12 @@ const doc = (id: number, filename: string): Doc => ({
   error: null,
   chunks: 0,
   added_at: "2026-12-15T00:00:00Z",
+  folder: "",
+  pictures: 0,
+  pictures_status: "none",
+  pictures_done: 0,
+  pictures_error: null,
+  pictures_cost_usd: null,
 });
 
 const added = (filename: string, archive?: string): UploadResult => ({ filename, archive, document: doc(1, filename) });

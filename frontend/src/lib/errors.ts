@@ -10,13 +10,14 @@ export const ASK_ERROR_CODES: AskErrorCode[] = [
   "rate_limit",
   "network",
   "refusal",
+  "budget",
   "provider",
 ];
 
 const known = (code: unknown): code is AskErrorCode => ASK_ERROR_CODES.includes(code as AskErrorCode);
 
 /** Codes for which the fix is in Settings. */
-export const SETTINGS_ERROR_CODES = new Set<AskErrorCode>(["no_provider", "no_key", "auth", "model"]);
+export const SETTINGS_ERROR_CODES = new Set<AskErrorCode>(["no_provider", "no_key", "auth", "model", "budget"]);
 
 export function askErrorMessage(code: unknown, t: T): string {
   return t(`chat.error.${known(code) ? code : "provider"}`);

@@ -1,5 +1,19 @@
+import type { Lang } from "./i18n";
 import { withToken } from "./token";
-import type { AppStatus, Doc, Hit, Model, Provider, Settings, Turn, UploadResult } from "./types";
+import type {
+  AppStatus,
+  Conversation,
+  Costs,
+  ConversationSummary,
+  Doc,
+  Hit,
+  Model,
+  PictureEstimate,
+  Provider,
+  Settings,
+  SettingsPatch,
+  UploadResult,
+} from "./types";
 
 export class ApiError extends Error {
   constructor(
@@ -58,26 +72,49 @@ export function createApi(token: string, fetchFn: typeof fetch, onUnauthorized: 
   return {
     status: () => json<AppStatus>("/api/status"),
     documents: () => json<Doc[]>("/api/documents"),
-    upload(files: File[]) {
+    /** Uploads files; `paths` (same order) are their relative paths inside a dropped folder. */
+    upload(files: File[], paths?: string[]) {
       const form = new FormData();
       for (const f of files) form.append("files", f, f.name);
+      for (const p of paths ?? []) form.append("paths", p);
       return json<{ results: UploadResult[] }>("/api/documents", { method: "POST", body: form });
     },
+    deleteFolder: (path: string) =>
+      json<{ deleted: number }>(`/api/folders?path=${encodeURIComponent(path)}`, { method: "DELETE" }),
+    costs: () => json<Costs>("/api/costs"),
+    /** Saves a conversation (or one answer, by message index) as PDF with headings in `language`. */
+    exportConversation: (id: number, message: number | null, language: Lang) =>
+      json<{ filename: string; path: string }>(
+        `/api/conversations/${id}/export`,
+        jsonBody("POST", message == null ? { language } : { message, language }),
+      ),
     deleteDocument: (id: number) => json<void>(`/api/documents/${id}`, { method: "DELETE" }),
     openDocument: (id: number) => json<void>(`/api/documents/${id}/open`, { method: "POST" }),
     fileUrl: (id: number) => withToken(`/api/documents/${id}/file`, token),
     search: (q: string, limit = 20) =>
       json<{ results: Hit[] }>(`/api/search?q=${encodeURIComponent(q)}&limit=${limit}`).then((r) => r.results),
     settings: () => json<Settings>("/api/settings"),
-    updateSettings: (patch: Partial<Pick<Settings, "provider" | "model" | "language">>) =>
-      json<Settings>("/api/settings", jsonBody("PUT", patch)),
+    updateSettings: (patch: SettingsPatch) => json<Settings>("/api/settings", jsonBody("PUT", patch)),
     saveKey: (provider: Provider, key: string) =>
       json<{ ok: true }>("/api/settings/key", jsonBody("PUT", { provider, key })),
     removeKey: (provider: Provider) => json<void>(`/api/settings/key/${provider}`, { method: "DELETE" }),
     models: (provider: Provider) =>
       json<{ models: Model[] }>(`/api/models?provider=${provider}`).then((r) => r.models),
-    /** Starts an answer; the caller reads the event stream from the returned response body. */
-    ask: (question: string, history: Turn[], signal?: AbortSignal) =>
-      send("/api/ask", { ...jsonBody("POST", { question, history }), signal }),
+    /** Starts an answer (a new conversation when the id is null); the caller reads the event stream from the response body. */
+    ask: (question: string, conversationId: number | null, signal?: AbortSignal) =>
+      send("/api/ask", {
+        ...jsonBody("POST", conversationId == null ? { question } : { question, conversation_id: conversationId }),
+        signal,
+      }),
+    conversations: (q: string) =>
+      json<{ conversations: ConversationSummary[] }>(
+        `/api/conversations?${q.trim() ? `q=${encodeURIComponent(q.trim())}&` : ""}limit=50`,
+      ).then((r) => r.conversations),
+    conversation: (id: number) => json<Conversation>(`/api/conversations/${id}`),
+    deleteConversation: (id: number) => json<void>(`/api/conversations/${id}`, { method: "DELETE" }),
+    deleteAllConversations: () => json<void>("/api/conversations", { method: "DELETE" }),
+    pictureEstimate: (ids: number[]) => json<PictureEstimate>(`/api/pictures/estimate?ids=${ids.join(",")}`),
+    describePictures: (ids: number[]) => json<{ queued: number }>("/api/pictures/describe", jsonBody("POST", { ids })),
+    skipPictures: (ids: number[]) => json<void>("/api/pictures/skip", jsonBody("POST", { ids })),
   };
 }

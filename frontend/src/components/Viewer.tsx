@@ -14,12 +14,14 @@ export interface ViewTarget {
 
 interface Props {
   target: ViewTarget;
+  /** The document is no longer in the library (e.g. a source from an old conversation). */
+  removed?: boolean;
   fileUrl: (documentId: number) => string;
   onOpenOriginal: (documentId: number) => void;
   onClose: () => void;
 }
 
-export function Viewer({ target, fileUrl, onOpenOriginal, onClose }: Props) {
+export function Viewer({ target, removed, fileUrl, onOpenOriginal, onClose }: Props) {
   const t = useT();
   const { hit, query } = target;
   const label = locationLabel(hit, t);
@@ -35,24 +37,31 @@ export function Viewer({ target, fileUrl, onOpenOriginal, onClose }: Props) {
           </div>
         </div>
         <div className="viewer-actions">
-          <button type="button" className="btn btn-secondary btn-small" onClick={() => onOpenOriginal(hit.document_id)}>
-            <Icon name="open" size={18} />
-            {t("viewer.open")}
-          </button>
+          {!removed && (
+            <button type="button" className="btn btn-secondary btn-small" onClick={() => onOpenOriginal(hit.document_id)}>
+              <Icon name="open" size={18} />
+              {t("viewer.open")}
+            </button>
+          )}
           <button type="button" className="icon-btn" onClick={onClose} aria-label={t("viewer.close")}>
             <Icon name="close" />
           </button>
         </div>
       </header>
       <div className="viewer-body">
-        {hit.kind === "pdf" ? (
+        {removed ? (
+          <>
+            <p className="viewer-removed">{t("viewer.removed")}</p>
+            <Passage text={hit.text} query={query} full />
+          </>
+        ) : hit.kind === "pdf" ? (
           <>
             <Passage text={hit.snippet} query={query} />
             <PdfPage key={hit.document_id} url={fileUrl(hit.document_id)} initialPage={hit.page ?? 1} />
           </>
         ) : hit.kind === "image" ? (
           <>
-            <img className="viewer-image" src={fileUrl(hit.document_id)} alt={hit.filename} />
+            <ViewerImage src={fileUrl(hit.document_id)} alt={hit.filename} />
             <Passage text={hit.text} query={query} />
           </>
         ) : (
@@ -61,6 +70,13 @@ export function Viewer({ target, fileUrl, onOpenOriginal, onClose }: Props) {
       </div>
     </aside>
   );
+}
+
+function ViewerImage({ src, alt }: { src: string; alt: string }) {
+  const t = useT();
+  const [failed, setFailed] = useState(false);
+  if (failed) return <p className="pdf-status">{t("viewer.failed")}</p>;
+  return <img className="viewer-image" src={src} alt={alt} onError={() => setFailed(true)} />;
 }
 
 function Passage({ text, query, full }: { text: string; query: string; full?: boolean }) {

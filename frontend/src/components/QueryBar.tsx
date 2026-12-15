@@ -5,11 +5,13 @@ import { Icon } from "./Icon";
 interface Props {
   onSearch: (q: string) => void;
   onAsk: (q: string) => void;
+  onHistory: () => void;
   onSettings: () => void;
   busy: boolean;
+  historyActive?: boolean;
 }
 
-export function QueryBar({ onSearch, onAsk, onSettings, busy }: Props) {
+export function QueryBar({ onSearch, onAsk, onHistory, onSettings, busy, historyActive }: Props) {
   const t = useT();
   const [value, setValue] = useState("");
   const q = value.trim();
@@ -52,6 +54,16 @@ export function QueryBar({ onSearch, onAsk, onSettings, busy }: Props) {
           {t("query.ask")}
         </button>
       </form>
+      <button
+        type="button"
+        className={`btn btn-quiet btn-settings${historyActive ? " is-on" : ""}`}
+        onClick={onHistory}
+        aria-label={t("history.open")}
+        aria-pressed={historyActive}
+      >
+        <Icon name="history" />
+        <span className="btn-label">{t("history.open")}</span>
+      </button>
       <button type="button" className="btn btn-quiet btn-settings" onClick={onSettings} aria-label={t("settings.open")}>
         <Icon name="gear" />
         <span className="btn-label">{t("settings.open")}</span>

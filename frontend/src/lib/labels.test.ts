@@ -30,6 +30,12 @@ describe("locationLabel", () => {
     expect(locationLabel({ kind: "text", page: null, location: loc }, de)).toBe(loc);
   });
 
+  it("shows the extra location for web pages, e-books and emails", () => {
+    expect(locationLabel({ kind: "ebook", page: null, location: "Kapitel 3" }, de)).toBe("Kapitel 3");
+    expect(locationLabel({ kind: "email", page: null, location: "" }, de)).toBe("");
+    expect(locationLabel({ kind: "web", page: null, location: "Anleitung › Reifen" }, en)).toBe("Anleitung › Reifen");
+  });
+
   it("returns an empty label when there is nothing to show", () => {
     expect(locationLabel({ kind: "image", page: null, location: "" }, en)).toBe("");
     expect(locationLabel({ kind: "docx", page: null, location: "" }, en)).toBe("");
@@ -55,5 +61,17 @@ describe("docErrorMessage", () => {
   it("falls back to the internal message for unknown or missing codes", () => {
     expect(docErrorMessage(null, en)).toBe(docErrorMessage("internal", en));
     expect(docErrorMessage("weird" as never, en)).toBe(docErrorMessage("internal", en));
+  });
+});
+
+describe("kind labels", () => {
+  it("names every kind in both languages, with the docx family as text documents", () => {
+    for (const t of [de, en]) {
+      for (const kind of ["pdf", "docx", "xlsx", "pptx", "image", "text", "web", "ebook", "email"]) {
+        expect(t(`kind.${kind}`)).not.toBe(`kind.${kind}`);
+      }
+    }
+    expect(de("kind.docx")).toBe("Textdokument");
+    expect(en("kind.docx")).toBe("Text document");
   });
 });

@@ -32,3 +32,13 @@ describe("askErrorCode", () => {
     expect(askErrorCode(new TypeError("stream broke"))).toBe("network");
   });
 });
+
+describe("budget", () => {
+  it("explains the monthly limit and sends the user to Settings", async () => {
+    const { SETTINGS_ERROR_CODES } = await import("./errors");
+    expect(ASK_ERROR_CODES).toContain("budget");
+    expect(SETTINGS_ERROR_CODES.has("budget")).toBe(true);
+    expect(askErrorMessage("budget", createT("de"))).toMatch(/Monatslimit/);
+    expect(askErrorMessage("budget", createT("en"))).toMatch(/monthly limit/);
+  });
+});

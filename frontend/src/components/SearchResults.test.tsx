@@ -13,6 +13,7 @@ const hit = (over: Partial<Hit> = {}): Hit => ({
   snippet: "Zum Reifenwechsel zuerst die Radmuttern lösen.",
   text: "Zum Reifenwechsel zuerst die Radmuttern lösen.",
   score: 1,
+  origin: "text",
   ...over,
 });
 
@@ -48,6 +49,11 @@ describe("SearchResults", () => {
     const onOpen = renderResults([h], "reifen");
     fireEvent.click(screen.getByRole("button", { name: /Betriebsanleitung\.pdf/ }));
     expect(onOpen).toHaveBeenCalledWith(h);
+  });
+
+  it("tags AI picture descriptions", () => {
+    renderResults([hit({ origin: "picture" })], "reifen");
+    expect(screen.getByText("KI-Bildbeschreibung")).toBeInTheDocument();
   });
 
   it("explains when nothing was found", () => {

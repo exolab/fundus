@@ -4,6 +4,7 @@ import { locationLabel } from "../lib/labels";
 import type { Hit } from "../lib/types";
 import { Highlighted } from "./Highlighted";
 import { KindBadge } from "./KindBadge";
+import { OriginTag } from "./OriginTag";
 
 interface Props {
   hits: Hit[];
@@ -34,6 +35,7 @@ export function SearchResults({ hits, query, onOpen, activeChunkId }: Props) {
                 <span className="hit-head">
                   <KindBadge kind={hit.kind} />
                   <span className="hit-file">{hit.filename}</span>
+                  <OriginTag origin={hit.origin} />
                   {label && <span className="tab">{label}</span>}
                 </span>
                 <span className="hit-snippet">

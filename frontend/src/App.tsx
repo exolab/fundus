@@ -1,21 +1,25 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AskInfoDialog } from "./components/AskInfoDialog";
-import { Chat, type ChatTurn } from "./components/Chat";
+import { Chat } from "./components/Chat";
 import { EmptyState } from "./components/EmptyState";
+import { HistoryView } from "./components/HistoryView";
 import { Notices, type Notice } from "./components/Notices";
+import { PictureBanner } from "./components/PictureBanner";
 import { QueryBar } from "./components/QueryBar";
 import { SearchResults } from "./components/SearchResults";
 import { SettingsDialog } from "./components/SettingsDialog";
 import { Sidebar } from "./components/Sidebar";
 import { Viewer, type ViewTarget } from "./components/Viewer";
-import { I18nProvider, useT } from "./i18n-context";
+import { I18nProvider, useLang, useT } from "./i18n-context";
 import { ApiError, createApi, type Api } from "./lib/api";
-import { askErrorCode } from "./lib/errors";
+import { conversationToTurns, exportMessageIndex } from "./lib/conversations";
+import { askErrorCode, askErrorMessage } from "./lib/errors";
+import { batchUploads, collectDroppedFiles, type DroppedEntry, type FolderNode, type UploadItem } from "./lib/folders";
 import { plural, resolveLanguage } from "./lib/i18n";
 import { readSSE } from "./lib/sse";
 import { initToken } from "./lib/token";
 import { summarizeUpload } from "./lib/upload";
-import type { AppStatus, AskErrorCode, Doc, Hit, Settings, Source, Turn } from "./lib/types";
+import type { AppStatus, AskErrorCode, ChatTurn, Doc, Hit, Settings, Source, UploadResult, Usage } from "./lib/types";
 
 export default function App() {
   const [token] = useState(() => initToken());
@@ -52,15 +56,13 @@ function Unauthorized() {
   );
 }
 
-type Mode = "home" | "search" | "chat";
+type Mode = "home" | "search" | "chat" | "history";
 
 interface SearchState {
   query: string;
   hits: Hit[] | null;
   failed: boolean;
 }
-
-const HISTORY_MESSAGES = 6;
 
 function Workspace({
   api,
@@ -72,6 +74,7 @@ function Workspace({
   setSettings: (s: Settings) => void;
 }) {
   const t = useT();
+  const lang = useLang();
   const [docs, setDocs] = useState<Doc[] | null>(null);
   const [status, setStatus] = useState<AppStatus | null>(null);
   const [offline, setOffline] = useState(false);
@@ -79,6 +82,9 @@ function Workspace({
   const [mode, setMode] = useState<Mode>("home");
   const [search, setSearch] = useState<SearchState | null>(null);
   const [turns, setTurns] = useState<ChatTurn[]>([]);
+  const [conversationId, setConversationId] = useState<number | null>(null);
+  const [conversationTitle, setConversationTitle] = useState<string | null>(null);
+  const [exporting, setExporting] = useState(false);
   const [viewer, setViewer] = useState<ViewTarget | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [askInfoOpen, setAskInfoOpen] = useState(false);
@@ -99,6 +105,10 @@ function Workspace({
     },
     [dismiss],
   );
+  const updateNotice = useCallback(
+    (id: number, text: string) => setNotices((ns) => ns.map((n) => (n.id === id ? { ...n, text } : n))),
+    [],
+  );
 
   // ---- polling documents and status ----------------------------------------
   useEffect(() => {
@@ -112,7 +122,15 @@ function Workspace({
         setDocs(d);
         setStatus(s);
         setOffline(false);
-        const busy = s.busy || d.some((x) => x.status === "queued" || x.status === "processing");
+        const busy =
+          s.busy ||
+          d.some(
+            (x) =>
+              x.status === "queued" ||
+              x.status === "processing" ||
+              x.pictures_status === "queued" ||
+              x.pictures_status === "processing",
+          );
         timer = window.setTimeout(tick, busy ? 1000 : 10000);
       } catch (e) {
         if (stopped || (e instanceof ApiError && e.status === 401)) return;
@@ -128,43 +146,83 @@ function Workspace({
     };
   }, [api]);
 
-  // ---- adding and removing documents ---------------------------------------
-  const addFiles = useCallback(
-    async (files: File[]) => {
-      const progress = notify(
-        files.length === 1 ? t("upload.uploading.one") : t("upload.uploading", { n: files.length }),
-        "info",
-        true,
-      );
+  // ---- adding documents (files, folders, zips), in batches ----------------
+  const addItems = useCallback(
+    async (items: UploadItem[]) => {
+      if (items.length === 0) return;
+      const total = items.length;
+      const batches = batchUploads(items);
+      const progressText = (done: number) =>
+        total === 1
+          ? t("upload.uploading.one")
+          : batches.length > 1
+            ? t("upload.progress", { done, total })
+            : t("upload.uploading", { n: total });
+      const progress = notify(progressText(0), "info", true);
+      const results: UploadResult[] = [];
+      let done = 0;
+      let failed = false;
       try {
-        const { results } = await api.upload(files);
+        for (const batch of batches) {
+          try {
+            const r = await api.upload(
+              batch.map((i) => i.file),
+              batch.map((i) => i.path),
+            );
+            results.push(...r.results);
+          } catch (e) {
+            if (e instanceof ApiError && e.status === 401) return;
+            failed = true;
+            break;
+          }
+          done += batch.length;
+          updateNotice(progress, progressText(done));
+          refresh.current();
+        }
         for (const n of summarizeUpload(results, t)) notify(n.text, n.tone);
-      } catch (e) {
-        if (!(e instanceof ApiError && e.status === 401)) notify(t("upload.failed"), "error");
+        if (failed) notify(t("upload.failed"), "error");
       } finally {
         dismiss(progress);
         refresh.current();
       }
     },
-    [api, notify, dismiss, t],
+    [api, notify, dismiss, updateNotice, t],
   );
+
+  const forgetDocuments = useCallback((ids: Set<number>) => {
+    setViewer((v) => (v && ids.has(v.hit.document_id) ? null : v));
+    setSearch((s) => (s?.hits ? { ...s, hits: s.hits.filter((h) => !ids.has(h.document_id)) } : s));
+  }, []);
 
   const removeDoc = useCallback(
     async (doc: Doc) => {
       try {
         await api.deleteDocument(doc.id);
-        setViewer((v) => (v?.hit.document_id === doc.id ? null : v));
-        setSearch((s) => (s?.hits ? { ...s, hits: s.hits.filter((h) => h.document_id !== doc.id) } : s));
+        forgetDocuments(new Set([doc.id]));
       } catch {
         notify(t("doc.remove.failed", { name: doc.filename }), "error");
       } finally {
         refresh.current();
       }
     },
-    [api, notify, t],
+    [api, notify, forgetDocuments, t],
   );
 
-  // ---- drag and drop anywhere in the window --------------------------------
+  const removeFolder = useCallback(
+    async (folder: FolderNode) => {
+      try {
+        await api.deleteFolder(folder.path);
+        forgetDocuments(new Set(folder.all.map((d) => d.id)));
+      } catch {
+        notify(t("folder.remove.failed", { name: folder.name }), "error");
+      } finally {
+        refresh.current();
+      }
+    },
+    [api, notify, forgetDocuments, t],
+  );
+
+  // ---- drag and drop of files and folders anywhere in the window ----------
   useEffect(() => {
     let depth = 0;
     const hasFiles = (e: DragEvent) => Array.from(e.dataTransfer?.types ?? []).includes("Files");
@@ -189,8 +247,18 @@ function Workspace({
       e.preventDefault();
       depth = 0;
       setDragging(false);
+      // Entries must be taken while the event is being handled; the walk itself can be async.
+      const entries = Array.from(e.dataTransfer?.items ?? [])
+        .map((item) => (item.kind === "file" ? (item.webkitGetAsEntry?.() as DroppedEntry | null) : null))
+        .filter((entry): entry is DroppedEntry => !!entry);
       const files = Array.from(e.dataTransfer?.files ?? []);
-      if (files.length) void addFiles(files);
+      if (entries.length > 0) {
+        collectDroppedFiles(entries)
+          .then((items) => addItems(items))
+          .catch(() => addItems(files.map((file) => ({ file, path: file.name }))));
+      } else if (files.length) {
+        void addItems(files.map((file) => ({ file, path: file.name })));
+      }
     };
     window.addEventListener("dragenter", onEnter);
     window.addEventListener("dragover", onOver);
@@ -202,7 +270,7 @@ function Workspace({
       window.removeEventListener("dragleave", onLeave);
       window.removeEventListener("drop", onDrop);
     };
-  }, [addFiles]);
+  }, [addItems]);
 
   // ---- search ----------------------------------------------------------------
   const runSearch = useCallback(
@@ -219,25 +287,19 @@ function Workspace({
     [api],
   );
 
-  // ---- ask -------------------------------------------------------------------
-  const canAsk = !!settings?.provider && !!settings.has_key[settings.provider];
+  // ---- ask (conversations are kept by the server) ------------------------------
+  const provider = settings?.provider ?? null;
+  const hasKey = !!provider && !!settings?.has_key[provider];
   const asking = turns.some((x) => x.status === "waiting" || x.status === "streaming");
 
   const updateTurn = (id: number, change: (turn: ChatTurn) => Partial<ChatTurn>) =>
     setTurns((ts) => ts.map((x) => (x.id === id ? { ...x, ...change(x) } : x)));
 
   const runAsk = async (question: string) => {
-    if (!canAsk) {
+    if (!hasKey) {
       setAskInfoOpen(true);
       return;
     }
-    const history: Turn[] = turns
-      .filter((x) => x.status === "done")
-      .flatMap((x): Turn[] => [
-        { role: "user", content: x.question },
-        { role: "assistant", content: x.answer },
-      ])
-      .slice(-HISTORY_MESSAGES);
     const id = ++turnSeq.current;
     setTurns((ts) => [...ts, { id, question, answer: "", sources: [], status: "waiting" }]);
     setMode("chat");
@@ -250,7 +312,7 @@ function Workspace({
       updateTurn(id, () => ({ status: "error", error: code }));
     };
     try {
-      const res = await api.ask(question, history, controller.signal);
+      const res = await api.ask(question, conversationId, controller.signal);
       if (!res.body) throw new TypeError("empty response");
       await readSSE(res.body, (event, data) => {
         let payload: unknown;
@@ -265,7 +327,10 @@ function Workspace({
           updateTurn(id, (x) => ({ answer: x.answer + text, status: "streaming" }));
         } else if (event === "done") {
           finished = true;
-          updateTurn(id, () => ({ status: "done" }));
+          const done = payload as { conversation_id?: number; title?: string; usage?: Usage };
+          if (typeof done.conversation_id === "number") setConversationId(done.conversation_id);
+          if (done.title) setConversationTitle(done.title);
+          updateTurn(id, () => ({ status: "done", usage: done.usage ?? null }));
         } else if (event === "error") fail((payload as { code: AskErrorCode }).code);
       });
       if (!finished) updateTurn(id, (x) => (x.answer ? { status: "done" } : { status: "error", error: "provider" }));
@@ -278,13 +343,61 @@ function Workspace({
     }
   };
 
-  const newConversation = () => {
+  const resetConversation = () => {
     askAbort.current?.abort();
     setTurns([]);
+    setConversationId(null);
+    setConversationTitle(null);
+  };
+
+  const newConversation = () => {
+    resetConversation();
     setMode(search ? "search" : "home");
   };
 
+  const openConversation = async (id: number) => {
+    try {
+      const conv = await api.conversation(id);
+      askAbort.current?.abort();
+      setTurns(conversationToTurns(conv, () => ++turnSeq.current));
+      setConversationId(conv.id);
+      setConversationTitle(conv.title);
+      setMode("chat");
+    } catch (e) {
+      if (!(e instanceof ApiError && e.status === 401)) notify(t("history.openFailed"), "error");
+    }
+  };
+
+  const exportPdf = async (turnId: number | null) => {
+    if (conversationId == null) return;
+    const message = turnId == null ? null : exportMessageIndex(turns, turnId);
+    if (turnId != null && message == null) return;
+    setExporting(true);
+    try {
+      const { filename } = await api.exportConversation(conversationId, message, lang);
+      notify(t("export.saved", { filename }), "info");
+    } catch (e) {
+      if (!(e instanceof ApiError && e.status === 401)) notify(t("export.failed"), "error");
+    } finally {
+      setExporting(false);
+    }
+  };
+
   useEffect(() => () => askAbort.current?.abort(), []);
+
+  // ---- pictures ----------------------------------------------------------------
+  const describeDoc = async (doc: Doc) => {
+    try {
+      await api.describePictures([doc.id]);
+      notify(plural(t, "pictures.queued", doc.pictures), "info");
+    } catch (e) {
+      const code = e instanceof ApiError ? e.code : undefined;
+      if (code === "no_key" || code === "no_provider") setSettingsOpen(true);
+      else notify(code ? askErrorMessage(code, t) : t("pictures.failed"), "error");
+    } finally {
+      refresh.current();
+    }
+  };
 
   const openOriginal = (documentId: number) => {
     api.openDocument(documentId).catch(() => notify(t("viewer.failed"), "warn"));
@@ -302,32 +415,49 @@ function Workspace({
   // ---- layout ----------------------------------------------------------------
   const readyDocs = docs?.filter((d) => d.status === "ready").length ?? 0;
   const reading = docs?.some((d) => d.status === "queued" || d.status === "processing") ?? false;
-  const showTabs = !!search && turns.length > 0;
+  const showTabs = !!search && turns.length > 0 && mode !== "history";
+  const viewerRemoved = !!viewer && docs !== null && !docs.some((d) => d.id === viewer.hit.document_id);
   const allNotices: Notice[] = offline ? [{ id: -1, text: t("offline"), tone: "error", sticky: true }, ...notices] : notices;
 
   let content;
-  if (mode === "chat" && turns.length > 0) {
+  if (mode === "history") {
+    content = (
+      <HistoryView
+        api={api}
+        onOpen={openConversation}
+        onDeleted={(id) => {
+          // The open conversation is gone: start fresh instead of asking into a deleted one.
+          if (id === null || id === conversationId) resetConversation();
+        }}
+      />
+    );
+  } else if (mode === "chat" && turns.length > 0) {
     content = (
       <Chat
         turns={turns}
+        title={conversationTitle}
+        conversationId={conversationId}
         onOpenSource={(source, question) => setViewer({ hit: source, query: question })}
         onNew={newConversation}
         onSettings={() => setSettingsOpen(true)}
+        onExport={exportPdf}
+        exporting={exporting}
       />
     );
   } else if (mode === "search" && search) {
-    content = search.hits === null ? (
-      <p className="results-empty">{t("results.searching")}</p>
-    ) : search.failed ? (
-      <p className="results-empty">{t("results.failed")}</p>
-    ) : (
-      <SearchResults
-        hits={search.hits}
-        query={search.query}
-        onOpen={(hit) => setViewer({ hit, query: search.query })}
-        activeChunkId={viewer?.hit.chunk_id}
-      />
-    );
+    content =
+      search.hits === null ? (
+        <p className="results-empty">{t("results.searching")}</p>
+      ) : search.failed ? (
+        <p className="results-empty">{t("results.failed")}</p>
+      ) : (
+        <SearchResults
+          hits={search.hits}
+          query={search.query}
+          onOpen={(hit) => setViewer({ hit, query: search.query })}
+          activeChunkId={viewer?.hit.chunk_id}
+        />
+      );
   } else if (docs && docs.length === 0) {
     content = <EmptyState />;
   } else {
@@ -343,15 +473,32 @@ function Workspace({
 
   return (
     <div className="app">
-      <Sidebar docs={docs} onAdd={addFiles} onRemove={removeDoc} />
+      <Sidebar
+        docs={docs}
+        onAdd={addItems}
+        onRemove={removeDoc}
+        onRemoveFolder={removeFolder}
+        onSettings={() => setSettingsOpen(true)}
+        pictures={{ hasKey, estimate: api.pictureEstimate, describe: describeDoc }}
+      />
       <main className="main">
         <QueryBar
           onSearch={runSearch}
           onAsk={runAsk}
+          onHistory={() => setMode((m) => (m === "history" ? (turns.length ? "chat" : search ? "search" : "home") : "history"))}
           onSettings={() => setSettingsOpen(true)}
           busy={asking}
+          historyActive={mode === "history"}
         />
         <Notices notices={allNotices} onDismiss={dismiss} />
+        <PictureBanner
+          docs={docs}
+          settings={settings}
+          api={api}
+          onSettings={() => setSettingsOpen(true)}
+          onChanged={() => refresh.current()}
+          notify={(text, tone) => notify(text, tone)}
+        />
         {showTabs && (
           <div className="tabs" role="tablist">
             <button
@@ -379,6 +526,7 @@ function Workspace({
           {viewer && (
             <Viewer
               target={viewer}
+              removed={viewerRemoved}
               fileUrl={api.fileUrl}
               onOpenOriginal={openOriginal}
               onClose={() => setViewer(null)}
@@ -395,7 +543,13 @@ function Workspace({
         </div>
       )}
       {settingsOpen && settings && (
-        <SettingsDialog api={api} settings={settings} onChange={setSettings} onClose={() => setSettingsOpen(false)} />
+        <SettingsDialog
+          api={api}
+          settings={settings}
+          docs={docs}
+          onChange={setSettings}
+          onClose={() => setSettingsOpen(false)}
+        />
       )}
       {askInfoOpen && (
         <AskInfoDialog
