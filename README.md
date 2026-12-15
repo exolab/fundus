@@ -47,6 +47,21 @@ Finished as it is: Fundus is **not developed further** and will **not be signed*
 one-time steps below to open it). Forks are welcome — the Apache-2.0 license allows using,
 changing and redistributing it.
 
+## Disclaimer
+
+Fundus is provided **"as is", without warranty of any kind and without liability**, as set out in
+sections 7 and 8 of the [Apache License](LICENSE). In plain words:
+
+- **Use at your own risk.** You install and run it yourself; nobody operates a service behind
+  it and there is no support.
+- **AI answers can be wrong or incomplete.** Check the original document before acting on an
+  answer — especially for anything safety-related, such as setting up, adjusting or repairing
+  machines.
+- **AI costs are yours.** Questions and picture descriptions are billed by the provider to
+  your own API key. The costs Fundus shows are calculated from a price list; the provider's
+  invoice is what counts.
+- Fundus is not affiliated with Anthropic, OpenAI or any manufacturer whose documents you add.
+
 ## For the person using it
 
 ### Install on a Mac (Apple Silicon)
