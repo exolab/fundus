@@ -17,6 +17,8 @@ search them, and, with your own Claude or ChatGPT key, ask questions about them.
   total, and an optional monthly limit stops AI use once reached.
 - Optional **AI picture descriptions** make photos and figures searchable — off, ask
   after each upload (default), or always; the estimate is shown before anything is sent.
+  They use a small model by default (Claude Haiku 5.5 or GPT-5 mini, about 0.04 cents per
+  picture with Haiku); a stronger one can be chosen in Settings.
 
 ## For the person using it
 
@@ -83,6 +85,7 @@ in one terminal, `npm run dev` in `frontend/`, then open `http://localhost:5173/
 | Embeddings | multilingual-e5-small, int8 ONNX, on the CPU (German and English, cross-lingual) |
 | Index | one SQLite file: FTS5 trigram full-text + sqlite-vec vectors, fused by reciprocal rank |
 | Answers | Claude (default `claude-opus-5-5`) or ChatGPT with the user's key, citing `[n]` sources |
+| Picture descriptions | optional; default `claude-haiku-5-5` / `gpt-5-mini`, low effort, resumable, cost-tracked |
 
 The UI ⇄ backend contract is in [docs/api.md](docs/api.md).
 
