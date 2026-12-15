@@ -153,6 +153,7 @@ def create_app(
             "language": library.get_setting("language") or "auto",
             "has_key": {p: secrets.get(p) is not None for p in llm.PROVIDERS},
             "default_models": dict(llm.DEFAULT_MODELS),
+            "default_picture_models": dict(llm.DEFAULT_PICTURE_MODELS),
             "monthly_limit_usd": monthly_limit(),
             "answer_depth": library.get_setting("answer_depth") or "normal",
             "describe_pictures": library.get_setting("describe_pictures") or "ask",
@@ -314,11 +315,7 @@ def create_app(
         provider = library.get_setting("provider")
         if provider not in llm.PROVIDERS:
             return None, ""
-        model = (
-            library.get_setting("picture_model")
-            or library.get_setting("model")
-            or llm.DEFAULT_MODELS[provider]
-        )
+        model = library.get_setting("picture_model") or llm.DEFAULT_PICTURE_MODELS[provider]
         return provider, model
 
     @app.get("/api/pictures/estimate")

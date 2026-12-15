@@ -116,7 +116,8 @@ interface Settings {
   default_models: { anthropic: string; openai: string };
   answer_depth: "normal" | "thorough";            // passages per question: 12 / 30
   describe_pictures: "off" | "ask" | "always";    // default "ask"
-  picture_model: string | null;                   // null → same as `model`
+  picture_model: string | null;                   // null → default_picture_models[provider] (small, cheap)
+  default_picture_models: { anthropic: string; openai: string }; // claude-haiku-5-5, gpt-5-mini
   monthly_limit_usd: number | null;               // stop Ask and picture descriptions once this month's spend reaches it
   sidebar_width: number | null;                   // px, 200–800; null = default. The UI's random port makes
                                                   // browser storage forget it between launches, so it lives here

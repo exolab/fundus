@@ -161,7 +161,7 @@ def make_describer(library, secrets):
         key = secrets.get(provider)
         if key is None:
             raise llm.LlmError("no_key")
-        model = library.get_setting("picture_model") or library.get_setting("model")
+        model = library.get_setting("picture_model") or llm.DEFAULT_PICTURE_MODELS[provider]
         language = "en" if library.get_setting("language") == "en" else "de"
         text, usage = llm.describe_picture(
             provider, model, key, prepare_jpeg(image), filename, page, language

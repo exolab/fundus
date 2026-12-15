@@ -159,3 +159,32 @@ def test_fake_ai_is_only_available_for_headless_development(monkeypatch):
     assert "[1]" in text and seen[0].model == "claude-opus-5-5"
     llm.check_key("anthropic", "anything")
     assert llm.describe_picture("anthropic", None, "k", b"x", "a.jpg", 1, "de")[0]
+
+
+def test_describer_uses_the_small_picture_model_by_default(tmp_path, monkeypatch, embedder, fake_ocr):
+    from PIL import Image
+
+    from fundus import llm
+    from fundus.costs import make_usage
+
+    services = desktop.build_services(
+        tmp_path / "d", embedder=embedder, ocr=fake_ocr, secrets=MemorySecrets()
+    )
+    services.library.set_setting("provider", "anthropic")
+    services.library.set_setting("model", "claude-opus-5-5")
+    services.secrets.set("anthropic", "sk")
+    seen = []
+
+    def fake_describe(provider, model, key, jpeg, filename, page, language, client=None):
+        seen.append(model)
+        return "Bild", make_usage(model, 10, 10)
+
+    monkeypatch.setattr(llm, "describe_picture", fake_describe)
+    describe = desktop.make_describer(services.library, services.secrets)
+
+    describe(Image.new("RGB", (200, 200)), "a.jpg", None)
+    services.library.set_setting("picture_model", "claude-sonnet-5-5")
+    describe(Image.new("RGB", (200, 200)), "a.jpg", None)
+
+    assert seen == ["claude-haiku-5-5", "claude-sonnet-5-5"]
+    services.library.close()

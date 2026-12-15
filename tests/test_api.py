@@ -194,6 +194,7 @@ def test_default_settings(client):
         "language": "auto",
         "has_key": {"anthropic": False, "openai": False},
         "default_models": {"anthropic": "claude-opus-5-5", "openai": "gpt-5-mini"},
+        "default_picture_models": {"anthropic": "claude-haiku-5-5", "openai": "gpt-5-mini"},
         "monthly_limit_usd": None,
         "answer_depth": "normal",
         "describe_pictures": "ask",
@@ -645,7 +646,7 @@ def test_picture_estimate_describe_and_skip(client, ingestor, secrets, tmp_path)
     estimate = client.get("/api/pictures/estimate", params={"ids": str(doc_id)}).json()
     assert (estimate["pictures"], estimate["model"], estimate["provider"]) == (
         2,
-        "claude-opus-5-5",
+        "claude-haiku-5-5",
         "anthropic",
     )
     assert estimate["cost_usd"] > 0
@@ -698,3 +699,20 @@ def test_documents_and_folders_can_be_moved_and_renamed(client):
     assert client.post("/api/folders/move", json={"path": "", "to": "X"}).status_code == 400
     assert client.patch("/api/documents/999", json={"folder": "x"}).status_code == 404
     assert client.patch(f"/api/documents/{doc_c['id']}", json={"folder": ""}).json()["folder"] == ""
+
+
+def test_pictures_default_to_the_small_model_unless_one_is_chosen(client, secrets, library):
+    from fundus.pictures import estimate_cost
+
+    configure_claude(client, secrets)
+    doc = library.add_document("f.pdf", "pdf", sha256="f", size=1, stored_name="f.pdf")
+    library.set_pictures(doc.id, 10, "pending")
+
+    cheap = client.get("/api/pictures/estimate", params={"ids": str(doc.id)}).json()
+    assert cheap["model"] == "claude-haiku-5-5"
+    assert cheap["cost_usd"] == estimate_cost("claude-haiku-5-5", 10)[0]
+
+    client.put("/api/settings", json={"picture_model": "claude-opus-5-5"})
+    assert (
+        client.get("/api/pictures/estimate", params={"ids": str(doc.id)}).json()["model"] == "claude-opus-5-5"
+    )

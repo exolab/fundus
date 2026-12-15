@@ -13,6 +13,9 @@ log = logging.getLogger(__name__)
 
 PROVIDERS = ("anthropic", "openai")
 DEFAULT_MODELS = {"anthropic": "claude-opus-5-5", "openai": "gpt-5-mini"}
+# Describing pictures for the index is bulk extraction: a small model reads labels and parts well enough
+# at a fraction of the price (Haiku 5.5 ≈ 1/40 of Opus 5.5 per picture). Users can still pick another.
+DEFAULT_PICTURE_MODELS = {"anthropic": "claude-haiku-5-5", "openai": "gpt-5-mini"}
 MAX_HISTORY = 6
 MAX_TOKENS = 16000  # room for adaptive thinking plus a full answer
 
@@ -238,7 +241,7 @@ def describe_picture(
 
     if provider not in PROVIDERS:
         raise LlmError("no_provider", str(provider))
-    model = model or DEFAULT_MODELS[provider]
+    model = model or DEFAULT_PICTURE_MODELS[provider]
     client = client or _client(provider, key)
     data = base64.standard_b64encode(jpeg).decode("ascii")
     prompt = _picture_prompt(filename, page, language)
