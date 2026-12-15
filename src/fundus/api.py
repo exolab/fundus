@@ -45,6 +45,7 @@ class SettingsUpdate(BaseModel):
     provider: Literal["anthropic", "openai"] | None = None
     model: str | None = Field(default=None, max_length=200)
     language: Literal["auto", "de", "en"] | None = None
+    monthly_limit_usd: float | None = Field(default=None, ge=0, le=100_000)
 
 
 class KeyUpdate(BaseModel):
@@ -125,7 +126,12 @@ def create_app(
             "language": library.get_setting("language") or "auto",
             "has_key": {p: secrets.get(p) is not None for p in llm.PROVIDERS},
             "default_models": dict(llm.DEFAULT_MODELS),
+            "monthly_limit_usd": monthly_limit(),
         }
+
+    def monthly_limit() -> float | None:
+        value = library.get_setting("monthly_limit_usd")
+        return float(value) if value not in (None, "") else None
 
     def document_or_404(doc_id: int):
         doc = library.get_document(doc_id)
@@ -253,6 +259,12 @@ def create_app(
     def search(q: str = "", limit: int = Query(20, ge=1, le=100)):
         return {"results": [asdict(h) for h in retrieve(q, limit)]}
 
+    # -- costs -------------------------------------------------------------------------------------
+
+    @app.get("/api/costs")
+    def costs():
+        return {**library.cost_summary(), "limit_usd": monthly_limit()}
+
     # -- settings ----------------------------------------------------------------------------------
 
     @app.get("/api/settings")
@@ -262,7 +274,8 @@ def create_app(
     @app.put("/api/settings")
     def put_settings(update: SettingsUpdate):
         for name in update.model_fields_set:
-            library.set_setting(name, getattr(update, name))
+            value = getattr(update, name)
+            library.set_setting(name, None if value is None else str(value))
         return settings_payload()
 
     @app.put("/api/settings/key")
@@ -306,11 +319,20 @@ def create_app(
             if key is None:
                 yield _event("error", {"code": "no_key", "message": f"no key stored for {provider}"})
                 return
+            limit = monthly_limit()
+            if limit is not None and library.month_spend() >= limit:
+                yield _event(
+                    "error", {"code": "budget", "message": f"monthly limit of {limit:.2f} USD reached"}
+                )
+                return
             previous = [t["content"] for t in history if t["role"] == "user"][-1:]
             hits = retrieve(" ".join([*previous, request.question]), ASK_SOURCES)
             yield _event("sources", [{**asdict(h), "n": n} for n, h in enumerate(hits, start=1)])
+            reported = []
             try:
-                for text in llm.stream_answer(provider, model, key, request.question, hits, history):
+                for text in llm.stream_answer(
+                    provider, model, key, request.question, hits, history, on_usage=reported.append
+                ):
                     yield _event("delta", {"text": text})
             except llm.LlmError as exc:
                 yield _event("error", {"code": exc.code, "message": str(exc)})
@@ -319,7 +341,10 @@ def create_app(
                 log.exception("ask failed")
                 yield _event("error", {"code": "provider", "message": type(exc).__name__})
                 return
-            yield _event("done", {})
+            usage = reported[-1] if reported else None
+            if usage is not None:
+                library.record_usage("answer", provider, usage)
+            yield _event("done", {"usage": usage.public() if usage else None})
 
         return StreamingResponse(
             events(),

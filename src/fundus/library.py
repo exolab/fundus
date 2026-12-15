@@ -102,6 +102,20 @@ create table if not exists chunks (
 );
 create index if not exists chunks_by_document on chunks(document_id);
 create virtual table if not exists chunks_fts using fts5(text, tokenize='trigram remove_diacritics 1');
+create table if not exists usage (
+    id integer primary key,
+    created_at text not null,
+    purpose text not null,              -- answer | picture
+    provider text not null,
+    model text not null,
+    input_tokens integer not null,
+    output_tokens integer not null,
+    cost_usd real,                      -- null when the model's price is unknown
+    estimated integer not null default 0,
+    conversation_id integer,
+    document_id integer
+);
+create index if not exists usage_by_time on usage(created_at);
 """
 
 DOC_COLUMNS = (
@@ -383,6 +397,74 @@ class Library:
             "select exists(select 1 from documents where status in ('queued', 'processing'))"
         ).fetchone()[0]
         return {"documents": documents, "chunks": chunks, "busy": bool(busy)}
+
+    # -- costs -------------------------------------------------------------------------------------
+
+    def record_usage(
+        self,
+        purpose: str,
+        provider: str,
+        usage,
+        conversation_id: int | None = None,
+        document_id: int | None = None,
+        at: str | None = None,
+    ):
+        db = self._db()
+        with self._write_lock, db:
+            db.execute(
+                "insert into usage(created_at, purpose, provider, model, input_tokens, output_tokens, "
+                "cost_usd, estimated, conversation_id, document_id) values (?,?,?,?,?,?,?,?,?,?)",
+                (
+                    at or datetime.now(UTC).isoformat(timespec="seconds"), purpose, provider, usage.model,
+                    usage.input_tokens, usage.output_tokens, usage.cost_usd, int(usage.estimated),
+                    conversation_id, document_id,
+                ),
+            )  # fmt: skip
+
+    def month_spend(self, now: str | None = None) -> float:
+        month = (now or datetime.now(UTC).isoformat())[:7]
+        row = (
+            self._db()
+            .execute(
+                "select coalesce(sum(cost_usd), 0) from usage where substr(created_at, 1, 7) = ?", (month,)
+            )
+            .fetchone()
+        )
+        return float(row[0])
+
+    def cost_summary(self, now: str | None = None) -> dict:
+        db = self._db()
+        month = (now or datetime.now(UTC).isoformat())[:7]
+        months = [
+            {
+                "month": r["month"],
+                "answers_usd": r["answers"],
+                "pictures_usd": r["pictures"],
+                "total_usd": r["total"],
+                "calls": r["calls"],
+            }
+            for r in db.execute(
+                "select substr(created_at, 1, 7) as month, "
+                "coalesce(sum(case when purpose = 'answer' then cost_usd end), 0) as answers, "
+                "coalesce(sum(case when purpose = 'picture' then cost_usd end), 0) as pictures, "
+                "coalesce(sum(cost_usd), 0) as total, count(*) as calls "
+                "from usage group by month order by month desc"
+            )
+        ]
+        totals = db.execute(
+            "select coalesce(sum(cost_usd), 0), sum(cost_usd is null), "
+            "max(estimated and cost_usd is not null), "
+            "avg(case when purpose = 'answer' then cost_usd end) from usage"
+        ).fetchone()
+        return {
+            "currency": "USD",
+            "this_month_usd": next((m["total_usd"] for m in months if m["month"] == month), 0),
+            "total_usd": totals[0],
+            "average_answer_usd": totals[3],
+            "unknown_cost_calls": int(totals[1] or 0),
+            "estimated": bool(totals[2]),
+            "months": months,
+        }
 
     # -- search ------------------------------------------------------------------------------------
 

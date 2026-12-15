@@ -6,6 +6,7 @@ from collections.abc import Iterator
 import anthropic
 import openai
 
+from .costs import make_usage
 from .library import Hit
 
 log = logging.getLogger(__name__)
@@ -114,7 +115,7 @@ def _client(provider: str, key: str):
     raise LlmError("no_provider", provider)
 
 
-def _stream_anthropic(client, model: str, system: str, messages: list[dict]) -> Iterator[str]:
+def _stream_anthropic(client, model: str, system: str, messages: list[dict], on_usage) -> Iterator[str]:
     request = {"model": model, "max_tokens": MAX_TOKENS, "system": system, "messages": messages}
     if model.startswith(EFFORT_PREFIXES):
         request["output_config"] = {"effort": "medium"}
@@ -125,17 +126,31 @@ def _stream_anthropic(client, model: str, system: str, messages: list[dict]) -> 
     with stream as s:
         yield from s.text_stream
         final = s.get_final_message()
+    usage = getattr(final, "usage", None)
+    if usage is not None:
+        # Priced at the model that actually answered: a refusal fallback can switch models.
+        on_usage(make_usage(getattr(final, "model", None) or model, usage.input_tokens, usage.output_tokens))
     if getattr(final, "stop_reason", None) == "refusal":
         raise LlmError("refusal")
 
 
-def _stream_openai(client, model: str, system: str, messages: list[dict]) -> Iterator[str]:
+def _stream_openai(client, model: str, system: str, messages: list[dict], on_usage) -> Iterator[str]:
     response = client.chat.completions.create(
-        model=model, stream=True, messages=[{"role": "system", "content": system}, *messages]
+        model=model,
+        stream=True,
+        stream_options={"include_usage": True},
+        messages=[{"role": "system", "content": system}, *messages],
     )
     for event in response:
         if event.choices and event.choices[0].delta.content:
             yield event.choices[0].delta.content
+        usage = getattr(event, "usage", None)
+        if usage is not None:
+            on_usage(
+                make_usage(
+                    getattr(event, "model", None) or model, usage.prompt_tokens, usage.completion_tokens
+                )
+            )
 
 
 def stream_answer(
@@ -146,6 +161,7 @@ def stream_answer(
     hits: list[Hit],
     history: list[dict],
     client=None,
+    on_usage=None,
 ) -> Iterator[str]:
     if provider not in PROVIDERS:
         raise LlmError("no_provider", str(provider))
@@ -153,8 +169,9 @@ def stream_answer(
     system, messages = build_prompt(question, hits, history)
     client = client or _client(provider, key)
     streamer = _stream_anthropic if provider == "anthropic" else _stream_openai
+    report = on_usage or (lambda usage: None)
     try:
-        yield from streamer(client, model, system, messages)
+        yield from streamer(client, model, system, messages, report)
     except LlmError:
         raise
     except Exception as exc:

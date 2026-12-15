@@ -4,6 +4,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from fundus import api as api_module
+from fundus.costs import make_usage
 from fundus.ingest import Ingestor
 from fundus.keys import MemorySecrets
 from fundus.llm import LlmError
@@ -192,6 +193,7 @@ def test_default_settings(client):
         "language": "auto",
         "has_key": {"anthropic": False, "openai": False},
         "default_models": {"anthropic": "claude-opus-5-5", "openai": "gpt-5-mini"},
+        "monthly_limit_usd": None,
     }
 
 
@@ -268,10 +270,11 @@ def test_ask_streams_sources_then_answer(client, ingestor, secrets, make_pdf, mo
     secrets.set("anthropic", "sk-ant")
     seen = {}
 
-    def fake_stream(provider, model, key, question, hits, history):
+    def fake_stream(provider, model, key, question, hits, history, on_usage=None):
         seen.update(provider=provider, model=model, key=key, question=question, hits=hits, history=history)
         yield "Lösen Sie "
         yield "die Radmuttern [1]."
+        on_usage(make_usage("claude-opus-5-5", 5200, 640))
 
     monkeypatch.setattr(api_module.llm, "stream_answer", fake_stream)
     history = [{"role": "user", "content": "Vorher"}, {"role": "assistant", "content": "Antwort"}]
@@ -433,3 +436,52 @@ def test_delete_folder_removes_its_documents_and_subfolders(client):
 
     assert response.json() == {"deleted": 2}
     assert folders_of(client) == {"c.txt": "Autos"}
+
+
+# -- costs ---------------------------------------------------------------------------------------
+
+
+def configure_claude(client, secrets):
+    client.put("/api/settings", json={"provider": "anthropic"})
+    secrets.set("anthropic", "sk-ant")
+
+
+def test_answer_cost_is_reported_and_recorded(client, secrets, monkeypatch):
+    configure_claude(client, secrets)
+
+    def answering(*args, on_usage=None, **kwargs):
+        yield "Antwort"
+        on_usage(make_usage("claude-opus-5-5", 5200, 640))
+
+    monkeypatch.setattr(api_module.llm, "stream_answer", answering)
+
+    done = sse(client.post("/api/ask", json={"question": "Frage"}))[-1]
+
+    assert done[0] == "done"
+    assert done[1]["usage"] == {
+        "input_tokens": 5200,
+        "output_tokens": 640,
+        "cost_usd": 0.0336,
+        "estimated": False,
+        "model": "claude-opus-5-5",
+    }
+    costs = client.get("/api/costs").json()
+    assert costs["this_month_usd"] == 0.0336
+    assert costs["currency"] == "USD"
+    assert costs["limit_usd"] is None
+
+
+def test_monthly_limit_stops_asking(client, library, secrets, monkeypatch):
+    configure_claude(client, secrets)
+    library.record_usage("answer", "anthropic", make_usage("claude-opus-5-5", 1_000_000, 0))
+    assert client.put("/api/settings", json={"monthly_limit_usd": 3.5}).json()["monthly_limit_usd"] == 3.5
+    monkeypatch.setattr(api_module.llm, "stream_answer", lambda *a, **k: pytest.fail("must not call the AI"))
+
+    events = sse(client.post("/api/ask", json={"question": "Frage"}))
+
+    assert events == [("error", {"code": "budget", "message": "monthly limit of 3.50 USD reached"})]
+
+
+def test_monthly_limit_validation(client):
+    assert client.put("/api/settings", json={"monthly_limit_usd": -1}).status_code == 422
+    assert client.put("/api/settings", json={"monthly_limit_usd": None}).json()["monthly_limit_usd"] is None

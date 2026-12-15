@@ -77,16 +77,26 @@ def test_history_is_trimmed_and_sanitized():
 
 
 class FakeAnthropicStream:
-    def __init__(self, texts, stop_reason="end_turn"):
+    def __init__(self, texts, stop_reason="end_turn", model="claude-opus-5-5", usage=(5200, 640)):
         self.text_stream = iter(texts)
-        self._final = SimpleNamespace(stop_reason=stop_reason)
+        self._final = SimpleNamespace(
+            stop_reason=stop_reason, model=model,
+            usage=SimpleNamespace(input_tokens=usage[0], output_tokens=usage[1]),
+        )  # fmt: skip
 
     def get_final_message(self):
         return self._final
 
 
 class FakeAnthropic:
-    def __init__(self, texts=("Erst ", "die Muttern [1]."), stop_reason="end_turn", error=None, models=()):
+    def __init__(
+        self,
+        texts=("Erst ", "die Muttern [1]."),
+        stop_reason="end_turn",
+        error=None,
+        models=(),
+        served_by=None,
+    ):
         self.calls = []
         self.texts, self.stop_reason, self.error = texts, stop_reason, error
 
@@ -95,7 +105,7 @@ class FakeAnthropic:
             self.calls.append(kwargs)
             if self.error:
                 raise self.error
-            yield FakeAnthropicStream(self.texts, self.stop_reason)
+            yield FakeAnthropicStream(self.texts, self.stop_reason, model=served_by or kwargs["model"])
 
         self.messages = SimpleNamespace(stream=stream)
         self.beta = SimpleNamespace(messages=SimpleNamespace(stream=stream))
@@ -184,7 +194,7 @@ def test_anthropic_model_list_and_key_check():
 
 
 def chunk(content):
-    return SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content=content))])
+    return SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content=content))], usage=None)
 
 
 class FakeOpenAI:
@@ -195,7 +205,12 @@ class FakeOpenAI:
             self.calls.append(kwargs)
             if error:
                 raise error
-            return iter([chunk(c) for c in contents] + [SimpleNamespace(choices=[])])
+            final = SimpleNamespace(
+                choices=[],
+                model=kwargs["model"],
+                usage=SimpleNamespace(prompt_tokens=4000, completion_tokens=500),
+            )
+            return iter([chunk(c) for c in contents] + [final])
 
         def list_models():
             if error:
@@ -259,3 +274,32 @@ def test_unknown_provider_is_rejected():
         list(llm.stream_answer("other", "m", "k", "F", HITS, []))
 
     assert err.value.code == "no_provider"
+
+
+# -- usage ---------------------------------------------------------------------------------------
+
+
+def test_anthropic_reports_usage_priced_at_the_model_that_answered():
+    seen = []
+    client = FakeAnthropic(served_by="claude-opus-4-8")
+
+    list(
+        llm.stream_answer(
+            "anthropic", "claude-opus-5-5", "k", "F", HITS, [], client=client, on_usage=seen.append
+        )
+    )
+
+    [usage] = seen
+    assert (usage.model, usage.input_tokens, usage.output_tokens) == ("claude-opus-4-8", 5200, 640)
+    assert usage.cost_usd == pytest.approx(5200 * 5e-6 + 640 * 25e-6)
+
+
+def test_openai_requests_and_reports_usage():
+    seen = []
+    client = FakeOpenAI()
+
+    list(llm.stream_answer("openai", "gpt-5-mini", "k", "F", HITS, [], client=client, on_usage=seen.append))
+
+    assert client.calls[0]["stream_options"] == {"include_usage": True}
+    [usage] = seen
+    assert (usage.input_tokens, usage.output_tokens, usage.estimated) == (4000, 500, True)
