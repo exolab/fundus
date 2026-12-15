@@ -716,3 +716,16 @@ def test_pictures_default_to_the_small_model_unless_one_is_chosen(client, secret
     assert (
         client.get("/api/pictures/estimate", params={"ids": str(doc.id)}).json()["model"] == "claude-opus-5-5"
     )
+
+
+def test_status_reports_picture_progress(client):
+    pictures = client.get("/api/status").json()["pictures"]
+
+    assert pictures == {
+        "active": False,
+        "done": 0,
+        "total": 0,
+        "documents": 0,
+        "current": None,
+        "cost_usd": 0,
+    }

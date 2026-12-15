@@ -174,7 +174,7 @@ def create_app(
 
     @app.get("/api/status")
     def status():
-        return {"version": __version__, **library.stats()}
+        return {"version": __version__, **library.stats(), "pictures": library.picture_progress()}
 
     @app.get("/api/documents")
     def documents():

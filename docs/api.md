@@ -81,7 +81,7 @@ words in `snippet` happens client-side.
 
 | Method | Path | Body / query | Response |
 |---|---|---|---|
-| GET | `/api/status` | – | `{ version: string, documents: number, chunks: number, busy: boolean }` (`busy` = something queued/processing) |
+| GET | `/api/status` | – | `{ version: string, documents: number, chunks: number, busy: boolean, pictures: PictureProgress }` (`busy` = documents queued/being read; poll every second while `busy` or `pictures.active`) |
 | GET | `/api/documents` | – | `Document[]`, newest first |
 | POST | `/api/documents` | multipart, field `files` (repeatable); optional field `paths` (repeatable, same order as `files`): the file's relative path inside a dropped folder, e.g. `Auto Unterlagen/Golf/Handbuch.pdf`; `.zip` and `.eml` files are unpacked | `{ results: UploadResult[] }`, see below |
 | DELETE | `/api/folders` | `?path=Auto Unterlagen/Golf` | `{ deleted: number }`: removes every document in that folder and its subfolders |
@@ -163,6 +163,20 @@ never used as sources for new answers. Sources are stored as a snapshot: a
 document deleted later still shows its name, but `/file` returns 404.
 
 ### Picture descriptions
+
+```ts
+interface PictureProgress {   // over all documents queued or being described
+  active: boolean;
+  done: number; total: number; // pictures
+  documents: number;
+  current: string | null;      // filename being described now
+  cost_usd: number;            // spent on these documents' pictures so far
+}
+```
+
+`POST /api/pictures/skip` also stops a document that is being described: the worker
+finishes the picture in hand, keeps every finished description searchable and marks
+the document `skipped`; "describe" later resumes where it stopped.
 
 With a provider and key set, the AI can describe pictures so they become
 searchable: image files, PDF pages with figures, and pictures in Word/PowerPoint

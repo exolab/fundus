@@ -512,9 +512,32 @@ class Library:
         marks = ",".join("?" * len(ids)) or "null"
         return self._update_pictures(
             f"update documents set pictures_status = 'skipped' where id in ({marks}) "
-            "and pictures_status in ('pending', 'queued', 'error')",
+            "and pictures_status in ('pending', 'queued', 'processing', 'error')",
             ids,
         )
+
+    def picture_progress(self) -> dict:
+        """Everything queued or being described right now, for an always-visible progress line."""
+        db = self._db()
+        documents, done, total = db.execute(
+            "select count(*), coalesce(sum(pictures_done), 0), coalesce(sum(pictures), 0) from documents "
+            "where pictures_status in ('queued', 'processing')"
+        ).fetchone()
+        current = db.execute(
+            "select filename from documents where pictures_status = 'processing' order by id limit 1"
+        ).fetchone()
+        cost = db.execute(
+            "select coalesce(sum(cost_usd), 0) from usage where purpose = 'picture' and document_id in "
+            "(select id from documents where pictures_status in ('queued', 'processing'))"
+        ).fetchone()[0]
+        return {
+            "active": documents > 0,
+            "done": done,
+            "total": total,
+            "documents": documents,
+            "current": current[0] if current else None,
+            "cost_usd": cost,
+        }
 
     def next_picture_job(self) -> Document | None:
         row = (

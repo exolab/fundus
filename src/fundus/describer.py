@@ -47,8 +47,12 @@ class PictureWorker:
             for picture in pictures:
                 if picture.key in described:
                     continue
-                if self.library.get_document(doc.id) is None:
+                current = self.library.get_document(doc.id)
+                if current is None:
                     return True  # deleted meanwhile
+                if current.pictures_status != "processing":
+                    status = current.pictures_status  # stopped by the user ("skipped")
+                    break
                 limit = self.monthly_limit()
                 if limit is not None and self.library.month_spend() >= limit:
                     raise LlmError("budget")

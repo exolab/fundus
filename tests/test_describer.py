@@ -164,3 +164,44 @@ def test_each_description_is_searchable_as_soon_as_it_is_written(library, ingest
     assert searchable_before_call == [0, 1, 2]
     hits = library.search("Wagenheber Markierung", embedder.embed_query("Wagenheber Markierung"), limit=20)
     assert sum(1 for h in hits if h.origin == "picture") == 3  # and no duplicates after the final re-index
+
+
+def test_stopping_halts_after_the_current_picture_and_keeps_the_rest(library, ingestor, embedder, tmp_path):
+    doc_id = ready_doc(ingestor, tmp_path)
+    library.queue_pictures([doc_id])
+
+    class StopAfterFirst(FakeDescriber):
+        def __call__(self, image, filename, page):
+            result = super().__call__(image, filename, page)
+            if len(self.calls) == 1:
+                library.skip_pictures([doc_id])  # the user presses "Anhalten" while picture 1 is described
+            return result
+
+    describer = StopAfterFirst()
+    make_worker(library, ingestor, embedder, describer).process_next()
+
+    doc = library.get_document(doc_id)
+    assert len(describer.calls) == 1
+    assert (doc.pictures_status, doc.pictures_done) == ("skipped", 1)
+    hits = library.search("Wagenheber Markierung", embedder.embed_query("Wagenheber Markierung"), limit=20)
+    assert sum(1 for h in hits if h.origin == "picture") == 1
+
+
+def test_overall_picture_progress(library, ingestor, embedder, tmp_path):
+    assert library.picture_progress() == {
+        "active": False, "done": 0, "total": 0, "documents": 0, "current": None, "cost_usd": 0,
+    }  # fmt: skip
+    first = ready_doc(ingestor, tmp_path, pages=3)
+    second, _ = ingestor.submit(figure_pdf(tmp_path, 2, name="zweites.pdf"), "Zweites.pdf")
+    ingestor.process_next()
+    library.queue_pictures([first, second.id])
+    library.set_picture_status(first, "processing")
+    library.set_picture_progress(first, 1)
+    library.record_usage("picture", "anthropic", make_usage("claude-haiku-5-5", 1800, 700), document_id=first)
+
+    progress = library.picture_progress()
+
+    assert progress["active"] is True
+    assert (progress["done"], progress["total"], progress["documents"]) == (1, 5, 2)
+    assert progress["current"] == "Handbuch.pdf"
+    assert progress["cost_usd"] == pytest.approx(make_usage("claude-haiku-5-5", 1800, 700).cost_usd)
