@@ -17,6 +17,7 @@ datas = [
     (str(ROOT / "LICENSE"), "licenses"),
     (str(ROOT / "NOTICE"), "licenses"),
     (str(ROOT / "THIRD_PARTY_NOTICES.md"), "licenses"),
+    (str(ROOT / "THIRD_PARTY_LICENSES.txt"), "licenses"),
 ]
 datas += collect_data_files("rapidocr", excludes=["**/networks/**"])
 datas += collect_data_files("reportlab")  # fallback fonts and encodings for PDF export
@@ -26,9 +27,11 @@ hiddenimports = collect_submodules(
 )
 hiddenimports += ["pi_heif", "xlrd", "olefile", "striprtf.striprtf", "lxml.html"]
 
-for required in ("models/e5-small/model.onnx", "src/fundus/static/index.html"):
+for required in ("models/e5-small/model.onnx", "src/fundus/static/index.html", "THIRD_PARTY_LICENSES.txt"):
     if not (ROOT / required).exists():
-        raise SystemExit(f"missing {required}: run scripts/fetch_models.py and the frontend build first")
+        raise SystemExit(
+            f"missing {required}: run scripts/fetch_models.py, the frontend build and scripts/third_party_notices.py"
+        )
 
 a = Analysis(
     [str(ROOT / "packaging" / "fundus_entry.py")],

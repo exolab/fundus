@@ -12,6 +12,7 @@ uv sync --frozen
 uv run python scripts/fetch_models.py
 uv run python scripts/make_icon.py
 (cd frontend && npm ci && npm run build)
+uv run python scripts/third_party_notices.py  # full license texts bundled with the app
 uv run pyinstaller --noconfirm --clean --distpath dist --workpath build packaging/fundus.spec
 
 APP=dist/Fundus.app

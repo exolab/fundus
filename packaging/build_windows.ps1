@@ -17,6 +17,7 @@ Push-Location frontend
 Run npm @("ci")
 Run npm @("run", "build")
 Pop-Location
+Run uv @("run", "python", "scripts/third_party_notices.py")
 Run uv @("run", "pyinstaller", "--noconfirm", "--clean", "--distpath", "dist", "--workpath", "build", "packaging/fundus.spec")
 
 # Microsoft's WebView2 bootstrapper (redistributable); the installer runs it only if WebView2 is missing.

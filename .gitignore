@@ -13,3 +13,4 @@ src/fundus/static/
 .DS_Store
 packaging/icons/
 packaging/windows/MicrosoftEdgeWebview2Setup.exe
+THIRD_PARTY_LICENSES.txt
