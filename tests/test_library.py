@@ -173,3 +173,36 @@ def test_snippet_without_match_is_start_of_text():
 
 def test_snippet_matches_ignoring_umlaut_case():
     assert "ÖLWECHSEL" in make_snippet("x " * 200 + "ÖLWECHSEL jetzt", ["ölwechsel"], width=60)
+
+
+def test_inflected_question_words_match_compound_words(library, embedder):
+    add_ready(
+        library,
+        embedder,
+        "Scan.pdf",
+        [Chunk("Reifendruck vorne: 2,5 bar. Reifendruck hinten: 2,3 bar.", page=1)],
+    )
+    add_ready(
+        library, embedder, "Golf.pdf", [Chunk("Reifenwechsel: Radmuttern lösen, Rad abnehmen.", page=2)]
+    )
+
+    hits = library.search("Wie wechsle ich einen Reifen?", embedder.embed_query("x"), limit=2)
+
+    assert hits[0].filename == "Golf.pdf"
+
+
+@pytest.mark.parametrize(
+    "word,stem",
+    [
+        ("wechsle", "wechs"),
+        ("reifen", "reife"),
+        ("tires", "tire"),
+        ("change", "chang"),
+        ("öl", "öl"),
+        ("golf", "golf"),
+    ],
+)
+def test_search_stem_trims_endings(word, stem):
+    from fundus.library import search_stem
+
+    assert search_stem(word) == stem

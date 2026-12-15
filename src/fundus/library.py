@@ -112,6 +112,16 @@ def query_terms(query: str) -> list[str]:
     return seen
 
 
+def search_stem(word: str) -> str:
+    """Trim inflection so the trigram index matches other forms and compounds:
+    wechsle → wechs (Reifenwechsel), tires → tire, change → chang (changing)."""
+    if len(word) >= 7:
+        return word[:-2]
+    if len(word) >= 5:
+        return word[:-1]
+    return word
+
+
 def make_snippet(text: str, terms: list[str], width: int = 300) -> str:
     if len(text) <= width:
         return text
@@ -328,7 +338,8 @@ class Library:
         ranked: dict[int, float] = {}
 
         if terms:
-            fts_query = " OR ".join(f'"{t}"' for t in terms)
+            stems = list(dict.fromkeys(search_stem(t) for t in terms))
+            fts_query = " OR ".join(f'"{t}"' for t in stems)
             rows = db.execute(
                 "select rowid from chunks_fts where chunks_fts match ? order by bm25(chunks_fts) limit ?",
                 (fts_query, CANDIDATES),
@@ -366,7 +377,7 @@ class Library:
                     kind=r["kind"],
                     page=r["page"],
                     location=r["location"],
-                    snippet=make_snippet(r["text"], terms),
+                    snippet=make_snippet(r["text"], [search_stem(t) for t in terms]),
                     text=r["text"],
                     score=round(score * 1000, 3),
                 )
