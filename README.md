@@ -20,6 +20,12 @@ search them, and, with your own Claude or ChatGPT key, ask questions about them.
   They use a small model by default (Claude Haiku 5.5 or GPT-5 mini, about 0.04 cents per
   picture with Haiku); a stronger one can be chosen in Settings.
 
+## Status
+
+Finished as it is: Fundus is **not developed further** and will **not be signed** (see the
+one-time steps below to open it). Forks are welcome — the Apache-2.0 license allows using,
+changing and redistributing it.
+
 ## For the person using it
 
 ### Install on a Mac (Apple Silicon)
@@ -28,13 +34,12 @@ search them, and, with your own Claude or ChatGPT key, ask questions about them.
 2. Open Fundus from Applications. The first time, macOS says it cannot check the app —
    click **Done**, then open **System Settings → Privacy & Security**, scroll down and click
    **Open Anyway** next to "Fundus", confirm with your password. Only needed once.
-   (Not needed once the app is signed with an Apple Developer ID — see *Signing* below.
-   Also not needed if the app is copied over from a USB stick instead of downloaded.)
+   (Not needed if the app is copied over from a USB stick instead of downloaded.)
 
 ### Install on Windows 10/11
 
 1. Run `Fundus-Setup-….exe`. If Windows shows *"Windows protected your PC"*, click
-   **More info → Run anyway** (only for unsigned builds).
+   **More info → Run anyway**.
 2. No administrator password is needed. Fundus appears in the Start menu and on the desktop.
 
 ### Use it
@@ -97,16 +102,15 @@ The UI ⇄ backend contract is in [docs/api.md](docs/api.md).
   GitHub Actions workflow (`.github/workflows/build.yml`), which builds both and attaches
   them as artifacts.
 
-### Signing
+### Signing (for forks)
 
-Unsigned builds work but show the one-time warnings above.
+The published builds are unsigned and stay that way, so macOS and Windows show the one-time
+warnings described above. A fork that wants to remove them can sign its own builds:
 
-- **macOS**: with an Apple Developer ID (Apple Developer Program), set
-  `MACOS_SIGN_IDENTITY="Developer ID Application: …"` and
-  `MACOS_NOTARY_PROFILE=<name>` (created with `xcrun notarytool store-credentials`) before
-  running `build_macos.sh`; it signs with the hardened runtime, notarizes and staples.
-- **Windows**: sign `Fundus.exe` and the setup with a code-signing certificate (for example
-  Azure Trusted Signing) to avoid the SmartScreen prompt.
+- **macOS**: with an Apple Developer ID, set `MACOS_SIGN_IDENTITY="Developer ID Application: …"` and
+  `MACOS_NOTARY_PROFILE=<name>` (created with `xcrun notarytool store-credentials`) before running
+  `build_macos.sh`; it signs with the hardened runtime, notarizes and staples.
+- **Windows**: sign `Fundus.exe` and the setup with a code-signing certificate.
 
 ## License
 
