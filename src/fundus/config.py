@@ -8,7 +8,7 @@ APP_NAME = "Fundus"
 
 
 def default_data_dir() -> Path:
-    return Path(user_data_dir(APP_NAME, appauthor=False, roaming=True))
+    return Path(user_data_dir(APP_NAME, appauthor=False, roaming=False))
 
 
 def data_dir() -> Path:

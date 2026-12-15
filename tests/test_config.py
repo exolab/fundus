@@ -16,3 +16,18 @@ def test_default_data_dir_is_per_user_app_dir(monkeypatch):
     monkeypatch.delenv("FUNDUS_DATA_DIR", raising=False)
 
     assert config.default_data_dir().name == "Fundus"
+
+
+def test_windows_data_stays_in_local_appdata(monkeypatch):
+    seen = {}
+
+    def fake_user_data_dir(appname, appauthor=None, roaming=False, **kwargs):
+        seen["roaming"] = roaming
+        return "/x/Fundus"
+
+    monkeypatch.setattr(config, "user_data_dir", fake_user_data_dir)
+    monkeypatch.delenv("FUNDUS_DATA_DIR", raising=False)
+
+    config.default_data_dir()
+
+    assert seen["roaming"] is False
