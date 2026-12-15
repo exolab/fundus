@@ -22,7 +22,10 @@ def clean_name(name: str) -> str:
     return cleaned or "Dokument"
 
 
-EXTRACT_SHARE = 0.6  # progress bar: extraction fills the first 60 %, embedding the rest
+EXTRACT_SHARE = 0.6
+# Even with "always", a document with more pictures than this waits for the user's go-ahead,
+# so one dropped zip of picture-heavy manuals cannot run up a bill unnoticed.
+ALWAYS_MAX_PICTURES = 50  # progress bar: extraction fills the first 60 %, embedding the rest
 EMBED_STEP = 16
 
 
@@ -146,6 +149,8 @@ class Ingestor:
             status = doc.pictures_status  # keep the user's earlier choice
         else:
             status = {"off": "skipped", "always": "queued"}.get(self.picture_mode(), "pending")
+            if status == "queued" and len(keys) > ALWAYS_MAX_PICTURES:
+                status = "pending"
         self.library.set_pictures(doc.id, len(keys), status, done=len(described))
 
     @staticmethod

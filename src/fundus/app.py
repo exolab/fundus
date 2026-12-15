@@ -119,7 +119,7 @@ def build_services(data_dir: Path, embedder=None, ocr=None, secrets=None) -> Ser
     from .keys import KeyringSecrets
     from .library import Library
 
-    data_dir.mkdir(parents=True, exist_ok=True)
+    config.make_private(data_dir)
     files = data_dir / "files"
     files.mkdir(exist_ok=True)
     scratch = data_dir / "open"

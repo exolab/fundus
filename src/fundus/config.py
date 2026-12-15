@@ -13,7 +13,14 @@ def default_data_dir() -> Path:
 
 def data_dir() -> Path:
     path = Path(os.environ["FUNDUS_DATA_DIR"]) if os.environ.get("FUNDUS_DATA_DIR") else default_data_dir()
-    path.mkdir(parents=True, exist_ok=True)
+    return make_private(path)
+
+
+def make_private(path: Path) -> Path:
+    """Create the directory readable only by the user (matters on Linux; Windows uses per-user ACLs)."""
+    path.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if os.name != "nt":
+        os.chmod(path, 0o700)
     return path
 
 

@@ -205,3 +205,16 @@ def test_overall_picture_progress(library, ingestor, embedder, tmp_path):
     assert (progress["done"], progress["total"], progress["documents"]) == (1, 5, 2)
     assert progress["current"] == "Handbuch.pdf"
     assert progress["cost_usd"] == pytest.approx(make_usage("claude-haiku-5-5", 1800, 700).cost_usd)
+
+
+def test_always_mode_still_asks_before_describing_a_huge_number_of_pictures(
+    library, ingestor, tmp_path, mode, monkeypatch
+):
+    from fundus import ingest
+
+    mode["value"] = "always"
+    monkeypatch.setattr(ingest, "ALWAYS_MAX_PICTURES", 2)
+
+    doc = library.get_document(ready_doc(ingestor, tmp_path, pages=3))
+
+    assert (doc.pictures, doc.pictures_status) == (3, "pending")

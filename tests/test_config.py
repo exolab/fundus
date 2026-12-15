@@ -31,3 +31,17 @@ def test_windows_data_stays_in_local_appdata(monkeypatch):
     config.default_data_dir()
 
     assert seen["roaming"] is False
+
+
+def test_data_dir_is_private_to_the_user(tmp_path, monkeypatch):
+    import os
+    import stat
+    import sys
+
+    if sys.platform == "win32":
+        return  # per-user ACLs protect %LOCALAPPDATA%
+    monkeypatch.setenv("FUNDUS_DATA_DIR", str(tmp_path / "privat"))
+
+    data = config.data_dir()
+
+    assert stat.S_IMODE(os.stat(data).st_mode) == 0o700
