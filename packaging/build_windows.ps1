@@ -24,6 +24,12 @@ $bootstrapper = "packaging\windows\MicrosoftEdgeWebview2Setup.exe"
 if (-not (Test-Path $bootstrapper)) {
     Invoke-WebRequest "https://go.microsoft.com/fwlink/p/?LinkId=2124703" -OutFile $bootstrapper
 }
+# The installer runs this file silently on users' machines: bundle it only with a valid Microsoft signature.
+$signature = Get-AuthenticodeSignature $bootstrapper
+if ($signature.Status -ne "Valid" -or $signature.SignerCertificate.Subject -notmatch "O=Microsoft Corporation") {
+    Remove-Item $bootstrapper
+    throw "WebView2 bootstrapper signature check failed: $($signature.Status) $($signature.SignerCertificate.Subject)"
+}
 
 $version = (uv run python -c "import fundus; print(fundus.__version__)").Trim()
 $iscc = Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6\ISCC.exe"
