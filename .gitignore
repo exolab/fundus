@@ -11,3 +11,5 @@ build/
 src/fundus/static/
 *.egg-info/
 .DS_Store
+packaging/icons/
+packaging/windows/MicrosoftEdgeWebview2Setup.exe
