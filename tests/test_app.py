@@ -7,6 +7,7 @@ import pytest
 
 from fundus import app as desktop
 from fundus.keys import MemorySecrets
+from fundus.library import Hit
 
 
 def test_free_port_is_bindable_on_loopback():
@@ -136,3 +137,23 @@ def test_headless_development_mode_keeps_keys_out_of_the_real_keychain(monkeypat
 
     assert isinstance(desktop.secrets_for(desktop.parse_args(["--headless"])), MemorySecrets)
     assert isinstance(desktop.secrets_for(desktop.parse_args([])), KeyringSecrets)
+
+
+def test_fake_ai_is_only_available_for_headless_development(monkeypatch):
+    from fundus import llm
+
+    original = llm.stream_answer
+    for name in ("stream_answer", "check_key", "list_models", "describe_picture"):
+        monkeypatch.setattr(llm, name, getattr(llm, name))  # restored after the test, whatever install() does
+    monkeypatch.setenv("FUNDUS_FAKE_AI", "1")
+
+    assert desktop.install_fake_ai(desktop.parse_args([])) is False
+    assert llm.stream_answer is original
+
+    assert desktop.install_fake_ai(desktop.parse_args(["--headless"])) is True
+    seen = []
+    hit = Hit(1, 1, "Golf.pdf", "pdf", 1, "", "Radmuttern", "Radmuttern lösen", 1.0)
+    text = "".join(llm.stream_answer("anthropic", None, "k", "Frage", [hit], [], on_usage=seen.append))
+    assert "[1]" in text and seen[0].model == "claude-opus-5-5"
+    llm.check_key("anthropic", "anything")
+    assert llm.describe_picture("anthropic", None, "k", b"x", "a.jpg", 1, "de")[0]

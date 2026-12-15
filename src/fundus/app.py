@@ -236,6 +236,17 @@ def shutdown(services: Services, server):
     services.library.close()
 
 
+def install_fake_ai(args: argparse.Namespace) -> bool:
+    """FUNDUS_FAKE_AI=1 with --headless: canned AI responses for UI development; never in the real app."""
+    if not (args.headless and os.environ.get("FUNDUS_FAKE_AI") == "1"):
+        return False
+    from . import fake_ai
+
+    fake_ai.install()
+    log.warning("FAKE AI active: answers and picture descriptions are canned test data")
+    return True
+
+
 def secrets_for(args: argparse.Namespace):
     """Headless runs are development sessions: keep test keys out of the real credential store."""
     from .keys import KeyringSecrets, MemorySecrets
@@ -363,6 +374,7 @@ def main(argv: list[str] | None = None) -> int:
             notify_already_running()
             return 0
 
+    install_fake_ai(args)
     services = build_services(data, secrets=secrets_for(args))
     port = args.port or find_free_port()
     token = args.token or secrets_module.token_urlsafe(32)
