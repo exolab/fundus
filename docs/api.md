@@ -19,7 +19,11 @@ only the server. The Vite dev server proxies `/api` to it.
 ## Types
 
 ```ts
-type Kind = "pdf" | "docx" | "xlsx" | "pptx" | "image" | "text";
+// Families: docx = Word .docx/.doc, OpenDocument .odt, .rtf; xlsx = .xlsx/.xls/.xlsm, .ods;
+// pptx = .pptx, .odp; text = .txt/.md/.csv/.tsv/.json/.xml/.yaml/.log; web = .html/.htm;
+// ebook = .epub; email = .eml; image = photos and scans incl. HEIC/GIF/TIFF.
+type Kind = "pdf" | "docx" | "xlsx" | "pptx" | "image" | "text" | "web" | "ebook" | "email";
+type PictureStatus = "none" | "pending" | "queued" | "processing" | "done" | "skipped" | "error";
 type Status = "queued" | "processing" | "ready" | "error";
 // encrypted = password-protected; unreadable = damaged or not what the extension says;
 // empty = no readable text found; internal = unexpected failure (details in the log file)
@@ -36,6 +40,20 @@ interface Document {
   error: ErrorCode | null; // only when status = "error"; the UI shows a localized message
   chunks: number;
   added_at: string;        // ISO 8601
+  folder: string;          // "" = top level; nested with "/" e.g. "Auto Unterlagen/Golf" (from a dropped folder, a zip or an email)
+  pictures: number;        // pictures an AI could describe (photos, figures in PDFs, images in Word/PowerPoint)
+  pictures_status: PictureStatus; // pending = waiting for the user's choice (setting "ask")
+  pictures_done: number;   // described so far
+  pictures_error: AskErrorCode | null; // when pictures_status = "error"
+  pictures_cost_usd: number | null;    // spent on describing this document's pictures (null = unknown price)
+}
+
+interface Usage {          // one AI call (or the sum for an answer)
+  input_tokens: number;
+  output_tokens: number;   // includes the model's thinking
+  cost_usd: number | null; // null when the model's price is unknown
+  estimated: boolean;      // true when the price comes from a published list that may be out of date (OpenAI)
+  model: string;
 }
 
 interface Hit {
@@ -48,6 +66,7 @@ interface Hit {
   snippet: string;         // plain text excerpt (~300 chars) around the best match
   text: string;            // full chunk text (plain)
   score: number;           // higher = better (fused rank score)
+  origin: "text" | "picture"; // picture = an AI-written picture description (show a small tag)
 }
 ```
 
@@ -64,17 +83,27 @@ words in `snippet` happens client-side.
 |---|---|---|---|
 | GET | `/api/status` | – | `{ version: string, documents: number, chunks: number, busy: boolean }` (`busy` = something queued/processing) |
 | GET | `/api/documents` | – | `Document[]`, newest first |
-| POST | `/api/documents` | multipart, field `files` (repeatable); `.zip` files are unpacked | `{ results: UploadResult[] }`, see below |
+| POST | `/api/documents` | multipart, field `files` (repeatable); optional field `paths` (repeatable, same order as `files`): the file's relative path inside a dropped folder, e.g. `Auto Unterlagen/Golf/Handbuch.pdf`; `.zip` and `.eml` files are unpacked | `{ results: UploadResult[] }`, see below |
+| DELETE | `/api/folders` | `?path=Auto Unterlagen/Golf` | `{ deleted: number }`: removes every document in that folder and its subfolders |
 | DELETE | `/api/documents/{id}` | – | `204` |
 | GET | `/api/documents/{id}/file` | `?token=` | the original file with its content type |
 | POST | `/api/documents/{id}/open` | – | `204`; opens the original in the OS default app |
 | GET | `/api/search` | `?q=<text>&limit=20` | `{ results: Hit[] }` (empty `q` → empty list) |
 | GET | `/api/settings` | – | `Settings` |
-| PUT | `/api/settings` | `{ provider?, model?, language? }` | `Settings` |
+| PUT | `/api/settings` | `{ provider?, model?, language?, answer_depth?, describe_pictures?, picture_model?, monthly_limit_usd? }` | `Settings` |
 | PUT | `/api/settings/key` | `{ provider: "anthropic" \| "openai", key: string }` | `{ ok: true }` or `400 { ok: false, code: AskErrorCode, error: string }` (key is checked against the provider before it is stored) |
 | DELETE | `/api/settings/key/{provider}` | – | `204` |
 | GET | `/api/models` | `?provider=anthropic\|openai` | `{ models: Array<{ id: string, name: string }> }` (needs a stored key; `400 {error}` otherwise) |
-| POST | `/api/ask` | `{ question: string, history?: Array<{ role: "user" \| "assistant", content: string }> }` | `text/event-stream`, see below |
+| POST | `/api/ask` | `{ question: string, conversation_id?: number }` (omit the id to start a new conversation; the server keeps the history) | `text/event-stream`, see below |
+| GET | `/api/conversations` | `?q=<text>&limit=50` | `{ conversations: ConversationSummary[] }`: newest first; with `q`, best matches first |
+| GET | `/api/conversations/{id}` | – | `Conversation` |
+| DELETE | `/api/conversations/{id}` | – | `204` |
+| DELETE | `/api/conversations` | – | `204` (deletes all) |
+| POST | `/api/conversations/{id}/export` | `{ message?: number }` (index of an assistant message in `messages`; omit for the whole conversation) | `{ filename: string, path: string }`: a PDF saved to the user's Downloads folder and opened in the default PDF viewer |
+| GET | `/api/costs` | – | `Costs` |
+| GET | `/api/pictures/estimate` | `?ids=1,2,3` | `{ pictures: number, cost_usd: number \| null, model: string, provider: string \| null }` (`cost_usd` null when the price is unknown) |
+| POST | `/api/pictures/describe` | `{ ids: number[] }` | `{ queued: number }`, or `400 { code: "no_provider" \| "no_key" }` |
+| POST | `/api/pictures/skip` | `{ ids: number[] }` | `204` |
 
 ```ts
 interface Settings {
@@ -83,8 +112,61 @@ interface Settings {
   language: "auto" | "de" | "en";
   has_key: { anthropic: boolean; openai: boolean };
   default_models: { anthropic: string; openai: string };
+  answer_depth: "normal" | "thorough";            // passages per question: 12 / 30
+  describe_pictures: "off" | "ask" | "always";    // default "ask"
+  picture_model: string | null;                   // null → same as `model`
+  monthly_limit_usd: number | null;               // stop Ask and picture descriptions once this month's spend reaches it
 }
 ```
+
+### Conversations
+
+```ts
+interface ConversationSummary { id: number; title: string; updated_at: string; messages: number; snippet: string }
+interface Conversation {
+  id: number; title: string; created_at: string; updated_at: string;
+  messages: Array<{
+    role: "user" | "assistant"; content: string; created_at: string;
+    sources: Array<Hit & { n: number }> | null;   // assistant only
+    usage: Usage | null;                           // assistant only
+  }>;
+}
+```
+
+### Costs
+
+```ts
+interface Costs {
+  currency: "USD";
+  this_month_usd: number;
+  total_usd: number;
+  average_answer_usd: number | null;   // over answers with a known price
+  limit_usd: number | null;            // = Settings.monthly_limit_usd
+  unknown_cost_calls: number;          // calls whose price is unknown (not in the sums)
+  estimated: boolean;                  // some sums use estimated (OpenAI) prices
+  months: Array<{ month: string /* "2026-12" */; answers_usd: number; pictures_usd: number; total_usd: number; calls: number }>;
+}
+```
+
+Every AI call is recorded with its provider-reported token counts; costs are
+computed from a price list in the app (Claude: Anthropic's list; OpenAI:
+published list prices, marked `estimated`).
+
+A question and its answer are saved together when the answer completes (nothing
+is saved on error). Messages are indexed for keyword and meaning search; they are
+never used as sources for new answers. Sources are stored as a snapshot: a
+document deleted later still shows its name, but `/file` returns 404.
+
+### Picture descriptions
+
+With a provider and key set, the AI can describe pictures so they become
+searchable: image files, PDF pages with figures, and pictures in Word/PowerPoint
+files. Pictures are sent to the chosen provider and cost money, so the user
+decides: setting `describe_pictures` = `off` (status `skipped`), `ask` (status
+`pending` after reading; the UI offers describe/skip with the estimate) or
+`always` (queued automatically). Any document with `pictures > 0` can be
+described later via `/api/pictures/describe`. Descriptions are added as extra
+passages with `origin: "picture"`.
 
 ### Upload results and zip archives
 
@@ -102,6 +184,15 @@ interface UploadResult {
 type UploadError = "unsupported" | "encrypted" | "unreadable" | "too_large" | "empty_archive";
 ```
 
+An `.eml` email is added as a document itself and its supported attachments are
+added like zip contents, with `archive` = the email's filename.
+
+Folders: a file uploaded with `paths` gets the directories of its path as
+`folder`. Files from a zip go into a folder named after the zip (without `.zip`)
+plus the directories inside it; nested zips nest the same way
+(`Alles/Archiv`); email attachments go into a folder named after the email. A
+zip or email dropped inside a folder nests under that folder.
+
 A zip yields one result per file inside it (each with `archive`); archive-level
 problems (`unreadable`, `too_large`, `empty_archive`) yield a single result for the
 zip itself, without `archive`. Nested zips are unpacked up to three levels.
@@ -115,7 +206,7 @@ Server-sent events over a POST response (the UI reads it with `fetch` +
 |---|---|---|
 | `sources` | `Array<Hit & { n: number }>` (`n` = 1-based citation number) | first, before any text |
 | `delta` | `{ text: string }` | answer text, many times |
-| `done` | `{}` | end of answer |
+| `done` | `{ conversation_id: number, title: string, usage: Usage }` | end of answer; question, answer and cost are saved |
 | `error` | `{ message: string, code: AskErrorCode }` | instead of / after deltas |
 
 ```ts
@@ -123,7 +214,8 @@ Server-sent events over a POST response (the UI reads it with `fetch` +
 // available for this key (pick another in Settings); rate_limit = too many requests or provider
 // overloaded, try again shortly; network = no internet connection; refusal = the AI declined to
 // answer; provider = any other provider error. `message` is technical detail for the log, not for display.
-type AskErrorCode = "no_provider" | "no_key" | "auth" | "model" | "rate_limit" | "network" | "refusal" | "provider";
+// budget = this month's spend reached Settings.monthly_limit_usd.
+type AskErrorCode = "no_provider" | "no_key" | "auth" | "model" | "rate_limit" | "network" | "refusal" | "budget" | "provider";
 ```
 
 The answer cites sources inline as `[1]`, `[2]` … matching `n`. If nothing
