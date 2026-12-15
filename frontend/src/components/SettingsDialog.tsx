@@ -259,6 +259,10 @@ interface PictureSettingsProps {
 function PictureSettings({ api, settings, docs, hasKey, modelIds, modelName, update }: PictureSettingsProps) {
   const t = useT();
   const lang = useLang();
+  const provider = settings.provider;
+  const recommended = provider ? settings.default_picture_models?.[provider] : undefined;
+  // An explicit choice of the recommended model is shown as the recommendation itself.
+  const pictureModel = settings.picture_model && settings.picture_model !== recommended ? settings.picture_model : "";
   const [cost, setCost] = useState<{ perPicture: number | null; model: string } | null>(null);
   const sampleId = docs?.find((d) => d.pictures > 0)?.id ?? null;
 
@@ -311,16 +315,21 @@ function PictureSettings({ api, settings, docs, hasKey, modelIds, modelName, upd
           <select
             id="picture-model"
             className="select"
-            value={settings.picture_model ?? ""}
+            value={pictureModel}
             onChange={(e) => update({ picture_model: e.target.value || null })}
           >
-            <option value="">{t("settings.pictures.model.same")}</option>
-            {modelIds.map((id) => (
-              <option key={id} value={id}>
-                {modelName(id)}
-              </option>
-            ))}
+            <option value="">
+              {t("settings.pictures.model.recommended", { model: recommended ? modelName(recommended) : "–" })}
+            </option>
+            {modelIds
+              .filter((id) => id !== recommended)
+              .map((id) => (
+                <option key={id} value={id}>
+                  {modelName(id)}
+                </option>
+              ))}
           </select>
+          {provider && <p className="muted">{t(`settings.pictures.model.explain.${provider}`)}</p>}
         </div>
       )}
     </section>

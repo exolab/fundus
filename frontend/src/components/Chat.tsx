@@ -4,8 +4,10 @@ import { exportMessageIndex } from "../lib/conversations";
 import { answerCostLine } from "../lib/costs";
 import { askErrorMessage, SETTINGS_ERROR_CODES } from "../lib/errors";
 import { locationLabel } from "../lib/labels";
+import { isNearBottom } from "../lib/scroll";
 import type { ChatTurn, Source } from "../lib/types";
 import { AnswerText } from "./AnswerText";
+import { Composer } from "./Composer";
 import { KindBadge } from "./KindBadge";
 import { OriginTag } from "./OriginTag";
 
@@ -14,6 +16,11 @@ interface Props {
   title: string | null;
   /** Set once the conversation is saved; needed for PDF export. */
   conversationId: number | null;
+  /** An answer is being written. */
+  busy: boolean;
+  /** Ask a follow-up in this conversation. */
+  onSend: (question: string) => void;
+  onStop: () => void;
   onOpenSource: (source: Source, question: string) => void;
   onNew: () => void;
   onSettings: () => void;
@@ -22,19 +29,38 @@ interface Props {
   exporting?: boolean;
 }
 
-export function Chat({ turns, title, conversationId, onOpenSource, onNew, onSettings, onExport, exporting }: Props) {
+export function Chat(props: Props) {
+  const { turns, title, conversationId, busy, onSend, onStop, onOpenSource, onNew, onSettings, onExport, exporting } = props;
   const t = useT();
   const lang = useLang();
-  const end = useRef<HTMLDivElement>(null);
+  const section = useRef<HTMLElement>(null);
+  // Follow the newest answer unless the user scrolled up to read.
+  const pinned = useRef(true);
+  const shownTurns = useRef(0);
   const last = turns[turns.length - 1];
   const canExportAll = conversationId != null && turns.some((x) => x.status === "done");
 
+  const scroller = () => section.current?.closest<HTMLElement>(".stage-content") ?? null;
+
   useEffect(() => {
-    end.current?.scrollIntoView?.({ block: "end", behavior: "smooth" });
-  }, [turns.length, last?.status]);
+    const el = scroller();
+    if (!el) return;
+    const onScroll = () => {
+      pinned.current = isNearBottom(el);
+    };
+    el.addEventListener("scroll", onScroll, { passive: true });
+    return () => el.removeEventListener("scroll", onScroll);
+  }, []);
+
+  useEffect(() => {
+    if (turns.length > shownTurns.current) pinned.current = true; // a new question was asked
+    shownTurns.current = turns.length;
+    const el = scroller();
+    if (el && pinned.current) el.scrollTop = el.scrollHeight;
+  }, [turns.length, last?.answer.length, last?.status, last?.sources.length]);
 
   return (
-    <section className="chat">
+    <section className="chat" ref={section}>
       <div className="chat-head">
         {title && <h2 className="chat-title">{title}</h2>}
         <div className="chat-actions">
@@ -48,6 +74,7 @@ export function Chat({ turns, title, conversationId, onOpenSource, onNew, onSett
           </button>
         </div>
       </div>
+      <div className="chat-thread">
       {turns.map((turn) => {
         const open = (n: number) => {
           const source = turn.sources.find((s) => s.n === n);
@@ -74,6 +101,7 @@ export function Chat({ turns, title, conversationId, onOpenSource, onNew, onSett
                 </p>
               )}
               {turn.answer && <AnswerText text={turn.answer} sources={turn.sources.length} onCite={open} />}
+              {turn.status === "stopped" && <p className="turn-stopped">{t("chat.stopped")}</p>}
               {turn.status === "error" && (
                 <div className="turn-error">
                   <p>{askErrorMessage(turn.error, t)}</p>
@@ -126,7 +154,15 @@ export function Chat({ turns, title, conversationId, onOpenSource, onNew, onSett
           </article>
         );
       })}
-      <div ref={end} />
+      </div>
+      <Composer
+        busy={busy}
+        onSend={(q) => {
+          pinned.current = true;
+          onSend(q);
+        }}
+        onStop={onStop}
+      />
     </section>
   );
 }

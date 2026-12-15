@@ -84,6 +84,8 @@ export interface Settings {
   language: Language;
   has_key: Record<Provider, boolean>;
   default_models: Record<Provider, string>;
+  /** Small, cheap models used for picture descriptions when picture_model is null. */
+  default_picture_models?: Record<Provider, string>;
   answer_depth: AnswerDepth;
   describe_pictures: DescribePictures;
   picture_model: string | null;
@@ -144,7 +146,8 @@ export interface ChatTurn {
   question: string;
   answer: string;
   sources: Source[];
-  status: "waiting" | "streaming" | "done" | "error";
+  /** stopped = the user halted the answer; what was written stays, nothing is saved. */
+  status: "waiting" | "streaming" | "done" | "error" | "stopped";
   error?: AskErrorCode;
   usage?: Usage | null;
 }

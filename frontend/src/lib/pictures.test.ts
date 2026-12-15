@@ -102,6 +102,16 @@ describe("pictureBanner", () => {
     expect(e.cost).toBe("About $0.21 with Claude Opus 5.5 · The pictures are sent to Anthropic for this.");
   });
 
+  it("does not say 'about less than a cent' for tiny amounts", () => {
+    const tiny = { pictures: 1, cost_usd: 0.004, model: "claude-haiku-5-5", provider: "anthropic" };
+    expect(pictureBanner({ ids: [1], documents: 1, pictures: 1 }, tiny, de, "de").cost.replace(/\s/g, " ")).toBe(
+      "Unter 0,01 $ mit Claude Haiku 5.5 · Die Bilder werden dazu an Anthropic geschickt.",
+    );
+    expect(pictureBanner({ ids: [1], documents: 1, pictures: 1 }, tiny, en, "en").cost).toBe(
+      "Less than $0.01 with Claude Haiku 5.5 · The pictures are sent to Anthropic for this.",
+    );
+  });
+
   it("is honest when the price is unknown", () => {
     const b = pictureBanner({ ids: [1], documents: 1, pictures: 2 }, { ...estimate, cost_usd: null }, de, "de");
     expect(b.cost).toBe("Kosten abhängig vom Modell (Claude Opus 5.5) · Die Bilder werden dazu an Anthropic geschickt.");

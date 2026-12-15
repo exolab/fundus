@@ -19,6 +19,9 @@ function renderChat(conversationId: number | null) {
     turns,
     title: "Reifen wechseln",
     conversationId,
+    busy: false,
+    onSend: vi.fn(),
+    onStop: vi.fn(),
     onOpenSource: vi.fn(),
     onNew: vi.fn(),
     onSettings: vi.fn(),
@@ -58,8 +61,30 @@ describe("Chat", () => {
     expect(props.onSettings).toHaveBeenCalled();
   });
 
+  it("has a box at the bottom for follow-up questions", () => {
+    const props = renderChat(5);
+    fireEvent.change(screen.getByRole("textbox", { name: "Frage stellen …" }), { target: { value: "Und dann?" } });
+    fireEvent.click(screen.getByRole("button", { name: "Senden" }));
+    expect(props.onSend).toHaveBeenCalledWith("Und dann?");
+  });
+
   it("tags sources that come from AI picture descriptions", () => {
     renderChat(5);
     expect(screen.getByText("KI-Bildbeschreibung")).toBeInTheDocument();
+  });
+});
+
+describe("Chat — stopped answer", () => {
+  it("keeps what was written and says it was stopped, without cost or PDF", () => {
+    const stopped: ChatTurn[] = [{ id: 9, question: "Lange Frage?", answer: "Erster Teil", sources: [], status: "stopped" }];
+    render(
+      <I18nProvider lang="de">
+        <Chat turns={stopped} title={null} conversationId={null} busy={false} onSend={vi.fn()} onStop={vi.fn()}
+          onOpenSource={vi.fn()} onNew={vi.fn()} onSettings={vi.fn()} onExport={vi.fn()} />
+      </I18nProvider>,
+    );
+    expect(screen.getByText("Erster Teil")).toBeInTheDocument();
+    expect(screen.getByText("Angehalten.")).toBeInTheDocument();
+    expect(screen.queryByText(/gekostet/)).toBeNull();
   });
 });

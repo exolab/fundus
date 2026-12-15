@@ -9,6 +9,7 @@ const settings: Settings = {
   has_key: { anthropic: true, openai: false },
   default_models: { anthropic: "claude-opus-5-5", openai: "gpt-5-mini" },
   answer_depth: "normal", describe_pictures: "ask", picture_model: null, monthly_limit_usd: 10,
+  default_picture_models: { anthropic: "claude-haiku-5-5", openai: "gpt-5-mini" },
 };
 
 const costs: Costs = {
@@ -57,14 +58,19 @@ describe("SettingsDialog — pictures", () => {
     await waitFor(() => expect(api.updateSettings).toHaveBeenCalledWith({ describe_pictures: "always" }));
   });
 
-  it("offers a picture model with 'same as above'", async () => {
+  it("recommends the small picture model and explains why", async () => {
     const { api } = setup();
     const select = (await screen.findByLabelText("Modell für Bildbeschreibungen")) as HTMLSelectElement;
     expect(select.value).toBe("");
-    expect(Array.from(select.options).map((o) => o.textContent)).toContain("Wie oben");
     await waitFor(() => expect(Array.from(select.options).length).toBeGreaterThan(1));
-    fireEvent.change(select, { target: { value: "claude-haiku-5-5" } });
-    await waitFor(() => expect(api.updateSettings).toHaveBeenCalledWith({ picture_model: "claude-haiku-5-5" }));
+    const labels = Array.from(select.options).map((o) => o.textContent);
+    expect(labels[0]).toBe("Empfohlen: Claude Haiku 5.5 (günstig)");
+    expect(labels.filter((l) => l?.includes("Haiku"))).toHaveLength(1);
+    expect(labels).not.toContain("Wie oben");
+    expect(screen.getByText(/braucht es nicht das stärkste Modell/)).toBeInTheDocument();
+    expect(screen.getByText(/Vierzigstel/)).toBeInTheDocument();
+    fireEvent.change(select, { target: { value: "claude-opus-5-5" } });
+    await waitFor(() => expect(api.updateSettings).toHaveBeenCalledWith({ picture_model: "claude-opus-5-5" }));
   });
 });
 

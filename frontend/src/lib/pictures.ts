@@ -55,9 +55,10 @@ export function providerLabel(provider: string | null): string {
 /** "About $0.21 with Claude Opus 5.5" or the honest unknown-price variant. */
 export function costPhrase(estimate: PictureEstimate, t: T, lang: Lang): string {
   const model = modelLabel(estimate.model);
-  return estimate.cost_usd == null
-    ? t("pictures.cost.unknown", { model })
-    : t("pictures.cost", { cost: formatCost(estimate.cost_usd, lang), model });
+  if (estimate.cost_usd == null) return t("pictures.cost.unknown", { model });
+  // "about less than a cent" reads oddly; tiny amounts get their own wording.
+  if (estimate.cost_usd < 0.01) return t("pictures.cost.tiny", { cost: formatCost(0.01, lang), model });
+  return t("pictures.cost", { cost: formatCost(estimate.cost_usd, lang), model });
 }
 
 /** Text of the "describe pictures?" banner; `estimate` is null when no AI service is connected. */

@@ -19,6 +19,7 @@ export function AskInfoDialog({ onClose, onSettings }: { onClose: () => void; on
       }
     >
       <p>{t("askinfo.body")}</p>
+      <p>{t("askinfo.followups")}</p>
       <p className="privacy">{t("askinfo.privacy")}</p>
     </Dialog>
   );

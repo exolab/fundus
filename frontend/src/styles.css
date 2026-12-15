@@ -89,7 +89,8 @@ p {
 
 button,
 input,
-select {
+select,
+textarea {
   font: inherit;
   color: inherit;
 }
@@ -1171,8 +1172,92 @@ body.is-resizing * {
 .chat {
   display: flex;
   flex-direction: column;
-  gap: 1.75rem;
+  gap: 1.25rem;
   max-width: 50rem;
+  min-height: 100%;
+}
+
+/* The conversation fills the pane so the question box sits at the bottom even for a short thread. */
+.stage-content:has(> .chat) {
+  padding-bottom: 0;
+}
+
+.chat-thread {
+  display: flex;
+  flex-direction: column;
+  gap: 1.75rem;
+  flex: 1;
+}
+
+.turn-stopped {
+  margin-top: 0.6rem;
+  font-size: var(--step--1);
+  color: var(--graphite);
+}
+
+.composer {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  margin-top: auto;
+  padding: 1rem 0 0.9rem;
+  background: linear-gradient(to bottom, color-mix(in srgb, var(--paper) 0%, transparent), var(--paper) 1.1rem);
+}
+
+.composer-box {
+  display: flex;
+  align-items: flex-end;
+  gap: 0.5rem;
+  padding: 0.4rem 0.4rem 0.4rem 0.6rem;
+  border: 2px solid var(--rule);
+  border-radius: 14px;
+  background: var(--sheet);
+  box-shadow: 0 6px 20px -14px rgb(28 35 51 / 0.35);
+}
+
+.composer-box:focus-within {
+  border-color: var(--blue);
+}
+
+.composer-input {
+  flex: 1;
+  min-width: 0;
+  max-height: 168px;
+  padding: 0.5rem 0.25rem;
+  border: 0;
+  outline: none;
+  resize: none;
+  background: transparent;
+  font-size: var(--step-0);
+  line-height: 1.5;
+}
+
+.composer-input::placeholder {
+  color: var(--graphite);
+  opacity: 0.85;
+}
+
+.composer-btn {
+  flex: none;
+  width: 44px;
+  min-height: 44px;
+  height: 44px;
+  padding: 0;
+  border-radius: 10px;
+}
+
+.stop-square {
+  display: block;
+  width: 12px;
+  height: 12px;
+  border-radius: 2px;
+  background: currentColor;
+}
+
+.composer-hint {
+  margin: 0.35rem 0.4rem 0;
+  font-size: 0.8rem;
+  color: var(--graphite);
 }
 
 .chat-head {

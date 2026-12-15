@@ -101,6 +101,8 @@ function Workspace({
   const noticeSeq = useRef(0);
   const turnSeq = useRef(0);
   const askAbort = useRef<AbortController | null>(null);
+  const askingTurn = useRef<number | null>(null);
+  const stopRequested = useRef<number | null>(null);
 
   // ---- notices -------------------------------------------------------------
   const dismiss = useCallback((id: number) => setNotices((ns) => ns.filter((n) => n.id !== id)), []);
@@ -379,10 +381,19 @@ function Workspace({
   const updateTurn = (id: number, change: (turn: ChatTurn) => Partial<ChatTurn>) =>
     setTurns((ts) => ts.map((x) => (x.id === id ? { ...x, ...change(x) } : x)));
 
-  const runAsk = async (question: string) => {
+  /** Asks a question: in the open conversation (box at the bottom) or as a new one (top bar). */
+  const runAsk = async (question: string, continueConversation: boolean) => {
     if (!hasKey) {
       setAskInfoOpen(true);
       return;
+    }
+    let convId = conversationId;
+    if (!continueConversation) {
+      askAbort.current?.abort();
+      setTurns([]);
+      setConversationId(null);
+      setConversationTitle(null);
+      convId = null;
     }
     const id = ++turnSeq.current;
     setTurns((ts) => [...ts, { id, question, answer: "", sources: [], status: "waiting" }]);
@@ -390,13 +401,14 @@ function Workspace({
 
     const controller = new AbortController();
     askAbort.current = controller;
+    askingTurn.current = id;
     let finished = false;
     const fail = (code: AskErrorCode) => {
       finished = true;
       updateTurn(id, () => ({ status: "error", error: code }));
     };
     try {
-      const res = await api.ask(question, conversationId, controller.signal);
+      const res = await api.ask(question, convId, controller.signal);
       if (!res.body) throw new TypeError("empty response");
       await readSSE(res.body, (event, data) => {
         let payload: unknown;
@@ -419,12 +431,21 @@ function Workspace({
       });
       if (!finished) updateTurn(id, (x) => (x.answer ? { status: "done" } : { status: "error", error: "provider" }));
     } catch (e) {
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted) {
+        if (stopRequested.current === id) updateTurn(id, () => ({ status: "stopped" }));
+        return;
+      }
       if (e instanceof ApiError && e.status === 401) return;
       fail(askErrorCode(e));
     } finally {
       if (askAbort.current === controller) askAbort.current = null;
+      if (askingTurn.current === id) askingTurn.current = null;
     }
+  };
+
+  const stopAnswer = () => {
+    stopRequested.current = askingTurn.current;
+    askAbort.current?.abort();
   };
 
   const resetConversation = () => {
@@ -522,6 +543,9 @@ function Workspace({
         title={conversationTitle}
         conversationId={conversationId}
         onOpenSource={(source, question) => setViewer({ hit: source, query: question })}
+        busy={asking}
+        onSend={(q) => void runAsk(q, true)}
+        onStop={stopAnswer}
         onNew={newConversation}
         onSettings={() => setSettingsOpen(true)}
         onExport={exportPdf}
@@ -586,7 +610,7 @@ function Workspace({
       <main className="main">
         <QueryBar
           onSearch={runSearch}
-          onAsk={runAsk}
+          onAsk={(q) => void runAsk(q, false)}
           onHistory={() => setMode((m) => (m === "history" ? (turns.length ? "chat" : search ? "search" : "home") : "history"))}
           onSettings={() => setSettingsOpen(true)}
           busy={asking}
