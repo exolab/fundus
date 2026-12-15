@@ -1,0 +1,96 @@
+# Fundus HTTP API (backend ⇄ UI contract)
+
+The desktop shell starts the FastAPI server on `127.0.0.1:<random port>` and opens
+`http://127.0.0.1:<port>/#token=<secret>` in a native webview. The UI reads the
+token from the URL fragment once, keeps it in `sessionStorage`, and removes it
+from the address.
+
+## Auth
+
+Every `/api/*` request must carry the per-launch secret, either as header
+`X-Fundus-Token: <secret>` or, for URLs used directly by `<img>`/pdf.js, as query
+parameter `?token=<secret>`. Missing or wrong token → `401`. The server also
+rejects requests whose `Host` header is not `127.0.0.1:<port>` or
+`localhost:<port>` (`403`). Static UI files (`/`, `/assets/*`) need no token.
+
+Development: `uv run python -m fundus --headless --port 8899 --token dev` runs
+only the server. The Vite dev server proxies `/api` to it.
+
+## Types
+
+```ts
+type Kind = "pdf" | "docx" | "xlsx" | "pptx" | "image" | "text";
+type Status = "queued" | "processing" | "ready" | "error";
+
+interface Document {
+  id: number;
+  filename: string;
+  kind: Kind;
+  size: number;            // bytes
+  pages: number | null;    // PDF pages / slides / sheets; null for docx/text
+  status: Status;
+  progress: number;        // 0..1, meaningful while processing
+  error: string | null;    // human-readable, only when status = "error"
+  chunks: number;
+  added_at: string;        // ISO 8601
+}
+
+interface Hit {
+  chunk_id: number;
+  document_id: number;
+  filename: string;
+  kind: Kind;
+  page: number | null;     // 1-based PDF page / slide number; null otherwise
+  location: string;        // human label, already localized-neutral: "p. 12", "Sheet 'Service'", "Slide 3", "Wheels > Changing a tire"
+  snippet: string;         // plain text excerpt (~300 chars) around the best match
+  text: string;            // full chunk text (plain)
+  score: number;           // higher = better (fused rank score)
+}
+```
+
+All text fields are plain text. The UI must escape them; highlighting of query
+words in `snippet` happens client-side.
+
+## Endpoints
+
+| Method | Path | Body / query | Response |
+|---|---|---|---|
+| GET | `/api/status` | – | `{ version: string, documents: number, chunks: number, busy: boolean }` (`busy` = something queued/processing) |
+| GET | `/api/documents` | – | `Document[]`, newest first |
+| POST | `/api/documents` | multipart, field `files` (repeatable) | `{ results: Array<{ filename: string, document?: Document, duplicate?: boolean, error?: "unsupported" }> }` |
+| DELETE | `/api/documents/{id}` | – | `204` |
+| GET | `/api/documents/{id}/file` | `?token=` | the original file with its content type |
+| POST | `/api/documents/{id}/open` | – | `204`; opens the original in the OS default app |
+| GET | `/api/search` | `?q=<text>&limit=20` | `{ results: Hit[] }` (empty `q` → empty list) |
+| GET | `/api/settings` | – | `Settings` |
+| PUT | `/api/settings` | `{ provider?, model?, language? }` | `Settings` |
+| PUT | `/api/settings/key` | `{ provider: "anthropic" \| "openai", key: string }` | `{ ok: true }` or `400 { ok: false, error: string }` (key is checked against the provider before it is stored) |
+| DELETE | `/api/settings/key/{provider}` | – | `204` |
+| GET | `/api/models` | `?provider=anthropic\|openai` | `{ models: Array<{ id: string, name: string }> }` (needs a stored key; `400 {error}` otherwise) |
+| POST | `/api/ask` | `{ question: string, history?: Array<{ role: "user" \| "assistant", content: string }> }` | `text/event-stream`, see below |
+
+```ts
+interface Settings {
+  provider: "anthropic" | "openai" | null;   // null until the user picks one
+  model: string | null;                      // null → provider default
+  language: "auto" | "de" | "en";
+  has_key: { anthropic: boolean; openai: boolean };
+  default_models: { anthropic: string; openai: string };
+}
+```
+
+### `/api/ask` event stream
+
+Server-sent events over a POST response (the UI reads it with `fetch` +
+`ReadableStream`, not `EventSource`). Each event is `event: <name>\ndata: <json>\n\n`.
+
+| event | data | when |
+|---|---|---|
+| `sources` | `Array<Hit & { n: number }>` (`n` = 1-based citation number) | first, before any text |
+| `delta` | `{ text: string }` | answer text, many times |
+| `done` | `{}` | end of answer |
+| `error` | `{ message: string, code: "no_key" \| "no_provider" \| "auth" \| "rate_limit" \| "provider" }` | instead of / after deltas |
+
+The answer cites sources inline as `[1]`, `[2]` … matching `n`. If nothing
+relevant was found the stream still sends `sources` (empty) and an answer that
+says so.

@@ -1,0 +1,42 @@
+[project]
+name = "fundus"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+authors = [
+    { name = "Toby Irmer", email = "324111+exolab@users.noreply.github.com" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "anthropic>=2.21.0",
+    "fastapi>=0.168.1",
+    "keyring>=25.7.0",
+    "numpy>=2.5.5",
+    "onnxruntime>=1.32.0",
+    "openai>=3.69.1",
+    "openpyxl>=3.1.5",
+    "pillow>=13.0.0",
+    "platformdirs>=4.15.1",
+    "pypdfium2>=5.15.2",
+    "python-docx>=1.2.0",
+    "python-multipart>=0.0.34",
+    "python-pptx>=1.0.2",
+    "pywebview>=6.2.1",
+    "rapidocr>=3.10.1",
+    "sqlite-vec>=0.1.9",
+    "tokenizers>=0.23.3",
+    "uvicorn[standard]>=0.57.0",
+]
+
+[build-system]
+requires = ["uv_build>=0.11.16,<0.12.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "fpdf2>=2.9.0",
+    "httpx>=0.29.0",
+    "pyinstaller>=6.22.3",
+    "pytest>=9.2.0",
+    "ruff>=0.17.7",
+]
