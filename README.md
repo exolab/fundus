@@ -63,6 +63,11 @@ changing and redistributing it.
    **More info → Run anyway**.
 2. No administrator password is needed. Fundus appears in the Start menu and on the desktop.
 
+### Linux
+
+I am confident that if you are on Linux, you will be able to figure out how to use it on your
+OS. (Start with *For developers* below.)
+
 ### Use it
 
 1. **Add documents**: click *Add documents* / *Add folder* or drag files and folders into
