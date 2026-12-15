@@ -21,6 +21,8 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from . import __version__, llm
+from .archive import ArchiveError, is_archive, iter_members
+from .extract import detect_kind
 from .ingest import Ingestor, UnsupportedFile
 
 log = logging.getLogger(__name__)
@@ -127,21 +129,45 @@ def create_app(
     def documents():
         return [d.public() for d in library.list_documents()]
 
+    def submit(data: bytes, filename: str, archive: str | None = None) -> dict:
+        entry: dict = {"filename": filename}
+        if archive is not None:
+            entry["archive"] = archive
+        try:
+            doc, duplicate = ingestor.submit(data, filename)
+        except UnsupportedFile:
+            return {**entry, "error": "unsupported"}
+        entry["document"] = doc.public()
+        if duplicate:
+            entry["duplicate"] = True
+        return entry
+
+    def submit_archive(fileobj, filename: str) -> list[dict]:
+        results = []
+        try:
+            for member in iter_members(fileobj, filename, wanted=lambda name: detect_kind(name) is not None):
+                if member.error:
+                    results.append(
+                        {"filename": member.name, "archive": member.archive, "error": member.error}
+                    )
+                else:
+                    results.append(submit(member.data, member.name, member.archive))
+        except ArchiveError as exc:
+            results.append({"filename": filename, "error": exc.code})
+        return results
+
     @app.post("/api/documents")
     async def upload(files: Annotated[list[UploadFile], File()]):
         results = []
         for upload_file in files:
             filename = Path(upload_file.filename or "unnamed").name
-            data = await upload_file.read()
-            try:
-                doc, duplicate = await run_in_threadpool(ingestor.submit, data, filename)
-            except UnsupportedFile:
-                results.append({"filename": filename, "error": "unsupported"})
+            if is_archive(filename):
+                # The spooled upload is seekable, so large zips are read entry by entry, not all at once.
+                upload_file.file.seek(0)
+                results.extend(await run_in_threadpool(submit_archive, upload_file.file, filename))
                 continue
-            entry = {"filename": filename, "document": doc.public()}
-            if duplicate:
-                entry["duplicate"] = True
-            results.append(entry)
+            data = await upload_file.read()
+            results.append(await run_in_threadpool(submit, data, filename))
         return {"results": results}
 
     @app.delete("/api/documents/{doc_id}")

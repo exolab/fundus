@@ -64,7 +64,7 @@ words in `snippet` happens client-side.
 |---|---|---|---|
 | GET | `/api/status` | – | `{ version: string, documents: number, chunks: number, busy: boolean }` (`busy` = something queued/processing) |
 | GET | `/api/documents` | – | `Document[]`, newest first |
-| POST | `/api/documents` | multipart, field `files` (repeatable) | `{ results: Array<{ filename: string, document?: Document, duplicate?: boolean, error?: "unsupported" }> }` |
+| POST | `/api/documents` | multipart, field `files` (repeatable); `.zip` files are unpacked | `{ results: UploadResult[] }`, see below |
 | DELETE | `/api/documents/{id}` | – | `204` |
 | GET | `/api/documents/{id}/file` | `?token=` | the original file with its content type |
 | POST | `/api/documents/{id}/open` | – | `204`; opens the original in the OS default app |
@@ -85,6 +85,26 @@ interface Settings {
   default_models: { anthropic: string; openai: string };
 }
 ```
+
+### Upload results and zip archives
+
+```ts
+interface UploadResult {
+  filename: string;          // the uploaded file, or for zip contents the file's name inside the archive
+  archive?: string;          // set for files that came out of a zip: "Manuals.zip", nested "Manuals.zip › Old.zip"
+  document?: Document;       // added (or, with duplicate, the existing copy)
+  duplicate?: boolean;       // same content was already in the library
+  error?: UploadError;
+}
+// unsupported = file type Fundus cannot read; encrypted = password-protected zip entry;
+// unreadable = damaged zip; too_large = zip exceeds the safety limits (entries / unpacked size);
+// empty_archive = zip contains no files at all (system junk such as __MACOSX/.DS_Store is ignored)
+type UploadError = "unsupported" | "encrypted" | "unreadable" | "too_large" | "empty_archive";
+```
+
+A zip yields one result per file inside it (each with `archive`); archive-level
+problems (`unreadable`, `too_large`, `empty_archive`) yield a single result for the
+zip itself, without `archive`. Nested zips are unpacked up to three levels.
 
 ### `/api/ask` event stream
 

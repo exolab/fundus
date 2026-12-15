@@ -315,3 +315,49 @@ def test_ui_assets_get_web_content_types_even_if_the_os_registry_disagrees(make_
     assert client.get("/assets/app.js").headers["content-type"].startswith("text/javascript")
     assert client.get("/assets/pdf.worker.mjs").headers["content-type"].startswith("text/javascript")
     assert client.get("/assets/app.css").headers["content-type"].startswith("text/css")
+
+
+def zip_bytes(entries: dict[str, bytes]) -> bytes:
+    import io
+    import zipfile
+
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as zf:
+        for name, data in entries.items():
+            zf.writestr(name, data)
+    return buffer.getvalue()
+
+
+def test_uploaded_zip_adds_each_supported_file(client, ingestor, make_pdf):
+    pdf = make_pdf(["Zum Reifenwechsel die Radmuttern lösen."]).read_bytes()
+    data = zip_bytes({"Golf/Handbuch.pdf": pdf, "notiz.txt": b"Reifendruck 2,5 bar", "setup.exe": b"MZ"})
+
+    results = upload(client, ("Auto.zip", data)).json()["results"]
+
+    assert [(r["filename"], r.get("archive"), r.get("error")) for r in results] == [
+        ("Handbuch.pdf", "Auto.zip", None),
+        ("notiz.txt", "Auto.zip", None),
+        ("setup.exe", "Auto.zip", "unsupported"),
+    ]
+    assert [d["filename"] for d in client.get("/api/documents").json()] == ["notiz.txt", "Handbuch.pdf"]
+    while ingestor.process_next():
+        pass
+    hits = client.get("/api/search", params={"q": "Radmuttern"}).json()["results"]
+    assert hits[0]["filename"] == "Handbuch.pdf"
+
+
+def test_zip_content_already_in_the_library_is_a_duplicate(client):
+    upload(client, ("notiz.txt", b"Reifendruck 2,5 bar"))
+
+    [result] = upload(client, ("Auto.zip", zip_bytes({"kopie.txt": b"Reifendruck 2,5 bar"}))).json()[
+        "results"
+    ]
+
+    assert (result["filename"], result["archive"], result["duplicate"]) == ("kopie.txt", "Auto.zip", True)
+
+
+def test_damaged_zip_is_reported_once(client):
+    assert upload(client, ("Auto.zip", b"PK\x03\x04 kaputt")).json()["results"] == [
+        {"filename": "Auto.zip", "error": "unreadable"}
+    ]
+    assert client.get("/api/documents").json() == []
