@@ -158,3 +158,20 @@ describe("createApi — export, costs, folders, uploads", () => {
     expect(plain.getAll("paths")).toEqual([]);
   });
 });
+
+describe("createApi — moving", () => {
+  it("moves a document and a folder", async () => {
+    const fetchFn = mockFetch(200, { moved: 2 });
+    const api = createApi("t", fetchFn as unknown as typeof fetch, () => {});
+    await api.moveDocument(7, "Haus/Bank");
+    await api.moveFolder("Haus/Bank", "Auto/Bank");
+    const calls = fetchFn.mock.calls.map((c) => {
+      const [url, init] = c as unknown as [string, RequestInit];
+      return [url, init.method, JSON.parse(String(init.body))];
+    });
+    expect(calls).toEqual([
+      ["/api/documents/7", "PATCH", { folder: "Haus/Bank" }],
+      ["/api/folders/move", "POST", { path: "Haus/Bank", to: "Auto/Bank" }],
+    ]);
+  });
+});

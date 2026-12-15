@@ -19,3 +19,17 @@ describe("Viewer", () => {
     expect(screen.queryByRole("button", { name: "Original öffnen" })).toBeNull();
   });
 });
+
+describe("Viewer without a passage", () => {
+  it("explains that there is no preview for documents opened from the list", () => {
+    const opened = { ...hit, text: "", snippet: "" };
+    render(
+      <I18nProvider lang="de">
+        <Viewer target={{ hit: opened, query: "" }} fileUrl={() => "/x"} onOpenOriginal={() => {}} onClose={() => {}} />
+      </I18nProvider>,
+    );
+    expect(screen.getByText(/keine Vorschau/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Original öffnen" })).toBeInTheDocument();
+    expect(screen.queryByText("Passende Textstelle")).toBeNull();
+  });
+});

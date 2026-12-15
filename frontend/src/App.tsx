@@ -8,6 +8,7 @@ import { PictureBanner } from "./components/PictureBanner";
 import { QueryBar } from "./components/QueryBar";
 import { SearchResults } from "./components/SearchResults";
 import { SettingsDialog } from "./components/SettingsDialog";
+import { ResizeHandle } from "./components/ResizeHandle";
 import { Sidebar } from "./components/Sidebar";
 import { Viewer, type ViewTarget } from "./components/Viewer";
 import { I18nProvider, useLang, useT } from "./i18n-context";
@@ -15,6 +16,8 @@ import { ApiError, createApi, type Api } from "./lib/api";
 import { conversationToTurns, exportMessageIndex } from "./lib/conversations";
 import { askErrorCode, askErrorMessage } from "./lib/errors";
 import { batchUploads, collectDroppedFiles, type DroppedEntry, type FolderNode, type UploadItem } from "./lib/folders";
+import { INTERNAL_DRAG_TYPE, folderMoveTarget, renameTarget, type DragItem } from "./lib/moves";
+import { MIN_SIDEBAR_WIDTH, effectiveSidebarWidth, maxSidebarWidth } from "./lib/sidebarWidth";
 import { plural, resolveLanguage } from "./lib/i18n";
 import { readSSE } from "./lib/sse";
 import { initToken } from "./lib/token";
@@ -89,6 +92,11 @@ function Workspace({
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [askInfoOpen, setAskInfoOpen] = useState(false);
   const [dragging, setDragging] = useState(false);
+  const [windowWidth, setWindowWidth] = useState(() => window.innerWidth);
+  // The user's choice this session; undefined = use the saved setting.
+  const [widthOverride, setWidthOverride] = useState<{ px: number | null } | undefined>(undefined);
+  const [liveWidth, setLiveWidth] = useState<number | null>(null);
+  const saveWidthTimer = useRef<number | undefined>(undefined);
   const refresh = useRef<() => void>(() => {});
   const noticeSeq = useRef(0);
   const turnSeq = useRef(0);
@@ -109,6 +117,28 @@ function Workspace({
     (id: number, text: string) => setNotices((ns) => ns.map((n) => (n.id === id ? { ...n, text } : n))),
     [],
   );
+
+  // ---- sidebar width ---------------------------------------------------------
+  useEffect(() => {
+    const onResize = () => setWindowWidth(window.innerWidth);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+
+  const storedWidth = widthOverride ? widthOverride.px : (settings?.sidebar_width ?? null);
+  const sidebarWidth = liveWidth ?? effectiveSidebarWidth(storedWidth, windowWidth);
+
+  const saveWidth = (px: number | null) => {
+    setWidthOverride({ px });
+    setLiveWidth(null);
+    window.clearTimeout(saveWidthTimer.current);
+    saveWidthTimer.current = window.setTimeout(() => {
+      api
+        .updateSettings({ sidebar_width: px })
+        .then(setSettings)
+        .catch(() => {});
+    }, 400);
+  };
 
   // ---- polling documents and status ----------------------------------------
   useEffect(() => {
@@ -222,10 +252,64 @@ function Workspace({
     [api, notify, forgetDocuments, t],
   );
 
+  const moveItem = useCallback(
+    async (item: DragItem, destination: string) => {
+      try {
+        if (item.type === "doc") await api.moveDocument(item.id, destination);
+        else await api.moveFolder(item.path, folderMoveTarget(item.path, destination));
+        const target = destination.slice(destination.lastIndexOf("/") + 1);
+        notify(destination ? t("move.done", { name: item.name, target }) : t("move.done.top", { name: item.name }), "info");
+      } catch (e) {
+        if (!(e instanceof ApiError && e.status === 401)) notify(t("move.failed", { name: item.name }), "error");
+        throw e;
+      } finally {
+        refresh.current();
+      }
+    },
+    [api, notify, t],
+  );
+
+  const renameFolder = useCallback(
+    async (folder: FolderNode, name: string) => {
+      try {
+        await api.moveFolder(folder.path, renameTarget(folder.path, name));
+      } catch (e) {
+        if (!(e instanceof ApiError && e.status === 401)) notify(t("rename.failed"), "error");
+        throw e;
+      } finally {
+        refresh.current();
+      }
+    },
+    [api, notify, t],
+  );
+
+  const openDoc = useCallback((doc: Doc) => {
+    // Opened from the list there is no matching passage: the viewer shows the document itself.
+    setViewer({
+      hit: {
+        chunk_id: -doc.id,
+        document_id: doc.id,
+        filename: doc.filename,
+        kind: doc.kind,
+        page: doc.kind === "pdf" ? 1 : null,
+        location: "",
+        snippet: "",
+        text: "",
+        score: 0,
+        origin: "text",
+      },
+      query: "",
+    });
+  }, []);
+
   // ---- drag and drop of files and folders anywhere in the window ----------
   useEffect(() => {
     let depth = 0;
-    const hasFiles = (e: DragEvent) => Array.from(e.dataTransfer?.types ?? []).includes("Files");
+    // Rows moved inside the sidebar carry our own type and must not open the upload overlay.
+    const hasFiles = (e: DragEvent) => {
+      const types = Array.from(e.dataTransfer?.types ?? []);
+      return types.includes("Files") && !types.includes(INTERNAL_DRAG_TYPE);
+    };
     const onEnter = (e: DragEvent) => {
       if (!hasFiles(e)) return;
       e.preventDefault();
@@ -472,15 +556,33 @@ function Workspace({
   }
 
   return (
-    <div className="app">
-      <Sidebar
-        docs={docs}
-        onAdd={addItems}
-        onRemove={removeDoc}
-        onRemoveFolder={removeFolder}
-        onSettings={() => setSettingsOpen(true)}
-        pictures={{ hasKey, estimate: api.pictureEstimate, describe: describeDoc }}
-      />
+    <div className="app" style={{ "--sidebar-w": `${sidebarWidth}px` } as React.CSSProperties}>
+      <div className="sidebar-shell">
+        <Sidebar
+          docs={docs}
+          selectedDocId={viewer?.hit.document_id ?? null}
+          onAdd={addItems}
+          onOpenDoc={openDoc}
+          onRemove={removeDoc}
+          onRemoveFolder={removeFolder}
+          onMove={moveItem}
+          onRenameFolder={renameFolder}
+          onSettings={() => setSettingsOpen(true)}
+          pictures={{ hasKey, estimate: api.pictureEstimate, describe: describeDoc }}
+        />
+        <ResizeHandle
+          value={sidebarWidth}
+          min={MIN_SIDEBAR_WIDTH}
+          max={maxSidebarWidth(windowWidth)}
+          onChange={setLiveWidth}
+          onCommit={saveWidth}
+          onReset={() => {
+            setLiveWidth(null);
+            setWidthOverride({ px: null });
+            saveWidth(null);
+          }}
+        />
+      </div>
       <main className="main">
         <QueryBar
           onSearch={runSearch}

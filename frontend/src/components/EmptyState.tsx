@@ -19,6 +19,7 @@ export function EmptyState() {
           </li>
         ))}
       </ol>
+      <p className="empty-types">{t("sidebar.add.hint")}</p>
       <p className="empty-privacy">{t("empty.privacy")}</p>
     </section>
   );

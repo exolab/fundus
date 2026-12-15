@@ -88,6 +88,8 @@ export interface Settings {
   describe_pictures: DescribePictures;
   picture_model: string | null;
   monthly_limit_usd: number | null;
+  /** px; null = default width. */
+  sidebar_width?: number | null;
 }
 
 export type AnswerDepth = "normal" | "thorough";
@@ -95,7 +97,14 @@ export type DescribePictures = "off" | "ask" | "always";
 export type SettingsPatch = Partial<
   Pick<
     Settings,
-    "provider" | "model" | "language" | "answer_depth" | "describe_pictures" | "picture_model" | "monthly_limit_usd"
+    | "provider"
+    | "model"
+    | "language"
+    | "answer_depth"
+    | "describe_pictures"
+    | "picture_model"
+    | "monthly_limit_usd"
+    | "sidebar_width"
   >
 >;
 

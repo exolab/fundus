@@ -79,6 +79,8 @@ export function createApi(token: string, fetchFn: typeof fetch, onUnauthorized: 
       for (const p of paths ?? []) form.append("paths", p);
       return json<{ results: UploadResult[] }>("/api/documents", { method: "POST", body: form });
     },
+    moveDocument: (id: number, folder: string) => json<Doc>(`/api/documents/${id}`, jsonBody("PATCH", { folder })),
+    moveFolder: (path: string, to: string) => json<{ moved: number }>("/api/folders/move", jsonBody("POST", { path, to })),
     deleteFolder: (path: string) =>
       json<{ deleted: number }>(`/api/folders?path=${encodeURIComponent(path)}`, { method: "DELETE" }),
     costs: () => json<Costs>("/api/costs"),

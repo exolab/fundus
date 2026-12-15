@@ -52,20 +52,22 @@ export function Viewer({ target, removed, fileUrl, onOpenOriginal, onClose }: Pr
         {removed ? (
           <>
             <p className="viewer-removed">{t("viewer.removed")}</p>
-            <Passage text={hit.text} query={query} full />
+            {hit.text && <Passage text={hit.text} query={query} full />}
           </>
         ) : hit.kind === "pdf" ? (
           <>
-            <Passage text={hit.snippet} query={query} />
+            {hit.snippet && <Passage text={hit.snippet} query={query} />}
             <PdfPage key={hit.document_id} url={fileUrl(hit.document_id)} initialPage={hit.page ?? 1} />
           </>
         ) : hit.kind === "image" ? (
           <>
             <ViewerImage src={fileUrl(hit.document_id)} alt={hit.filename} />
-            <Passage text={hit.text} query={query} />
+            {hit.text && <Passage text={hit.text} query={query} />}
           </>
-        ) : (
+        ) : hit.text ? (
           <Passage text={hit.text} query={query} full />
+        ) : (
+          <p className="viewer-note">{t("viewer.noPreview")}</p>
         )}
       </div>
     </aside>

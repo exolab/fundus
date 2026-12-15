@@ -1,12 +1,27 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from "react";
 import { useLang, useT } from "../i18n-context";
 import { buildTree, filesFromDirectoryInput, folderStatus, type FolderNode, type UploadItem } from "../lib/folders";
 import { plural } from "../lib/i18n";
 import { docErrorMessage } from "../lib/labels";
-import { canDescribe, costPhrase, pictureStatusLabel, providerLabel } from "../lib/pictures";
+import {
+  INTERNAL_DRAG_TYPE,
+  canDropOn,
+  decodeDragItem,
+  encodeDragItem,
+  folderMoveTarget,
+  parentPath,
+  renameTarget,
+  validateFolderName,
+  type DragItem,
+} from "../lib/moves";
+import { canDescribe, pictureStatusLabel } from "../lib/pictures";
 import type { Doc, PictureEstimate } from "../lib/types";
+import { ActionMenu, type MenuItem } from "./ActionMenu";
+import { ConfirmDialog } from "./ConfirmDialog";
+import { DescribeDialog } from "./DescribeDialog";
 import { Icon } from "./Icon";
-import { KindBadge } from "./KindBadge";
+import { KindIcon } from "./KindIcon";
+import { MoveDialog } from "./MoveDialog";
 
 export const ACCEPT = [
   ".pdf", ".doc", ".docx", ".odt", ".rtf", ".xls", ".xlsx", ".xlsm", ".ods", ".pptx", ".odp",
@@ -22,34 +37,194 @@ export interface PictureActions {
 
 interface Props {
   docs: Doc[] | null;
+  /** The document shown in the viewer, highlighted in the list. */
+  selectedDocId?: number | null;
   onAdd: (items: UploadItem[]) => void;
+  onOpenDoc: (doc: Doc) => void;
   onRemove: (doc: Doc) => Promise<void>;
   onRemoveFolder: (folder: FolderNode) => Promise<void>;
+  /** Move a document or folder into `destination` ("" = top level). */
+  onMove: (item: DragItem, destination: string) => Promise<void>;
+  onRenameFolder: (folder: FolderNode, name: string) => Promise<void>;
   onSettings: () => void;
   pictures: PictureActions;
 }
 
-export function Sidebar({ docs, onAdd, onRemove, onRemoveFolder, onSettings, pictures }: Props) {
+type Target = { type: "doc"; doc: Doc } | { type: "folder"; node: FolderNode };
+type DialogState =
+  | { kind: "move"; item: DragItem }
+  | { kind: "removeDoc"; doc: Doc }
+  | { kind: "removeFolder"; node: FolderNode }
+  | { kind: "describe"; doc: Doc }
+  | null;
+
+const OPEN_KEY = "fundus.openFolders";
+const AUTO_EXPAND_MS = 700;
+
+const dragItemFor = (target: Target): DragItem =>
+  target.type === "doc"
+    ? { type: "doc", id: target.doc.id, folder: target.doc.folder ?? "", name: target.doc.filename }
+    : { type: "folder", path: target.node.path, name: target.node.name };
+
+/** Replaces a folder path prefix (after moving or renaming a folder). */
+const rebase = (path: string, from: string, to: string) =>
+  path === from ? to : path.startsWith(`${from}/`) ? to + path.slice(from.length) : path;
+
+function loadOpen(): Set<string> {
+  try {
+    const raw = sessionStorage.getItem(OPEN_KEY);
+    return new Set(raw ? (JSON.parse(raw) as string[]) : []);
+  } catch {
+    return new Set();
+  }
+}
+
+export function Sidebar(props: Props) {
+  const { docs, selectedDocId, onAdd, onRemove, onRemoveFolder, onMove, onRenameFolder, onSettings, pictures } = props;
   const t = useT();
   const fileInput = useRef<HTMLInputElement>(null);
   const folderInput = useRef<HTMLInputElement>(null);
-  const [open, setOpen] = useState<Set<string>>(() => new Set());
   const tree = useMemo(() => buildTree(docs ?? []), [docs]);
+  const [open, setOpen] = useState<Set<string>>(loadOpen);
+  const [menu, setMenu] = useState<{ target: Target; at: { x: number; y: number } } | null>(null);
+  const [dialog, setDialog] = useState<DialogState>(null);
+  const [renaming, setRenaming] = useState<string | null>(null);
+  const [dragItem, setDragItem] = useState<DragItem | null>(null);
+  const [dropTarget, setDropTarget] = useState<string | null>(null);
 
   useEffect(() => {
     // React has no prop for directory picking; WebKit and Chromium both read this attribute.
     folderInput.current?.setAttribute("webkitdirectory", "");
   }, []);
 
-  const toggle = (path: string) =>
+  useEffect(() => {
+    sessionStorage.setItem(OPEN_KEY, JSON.stringify([...open]));
+  }, [open]);
+
+  // While dragging over a closed folder, open it after a moment so deeper folders can be reached.
+  useEffect(() => {
+    if (!dropTarget || open.has(dropTarget)) return;
+    const timer = window.setTimeout(() => setOpen((prev) => new Set(prev).add(dropTarget)), AUTO_EXPAND_MS);
+    return () => window.clearTimeout(timer);
+  }, [dropTarget, open]);
+
+  const setExpanded = useCallback((path: string, expanded: boolean) => {
     setOpen((prev) => {
       const next = new Set(prev);
-      if (next.has(path)) next.delete(path);
-      else next.add(path);
+      if (expanded) next.add(path);
+      else next.delete(path);
+      return next;
+    });
+  }, []);
+
+  /** Opens a folder and all its parents, so a moved item stays visible. */
+  const reveal = (path: string) =>
+    setOpen((prev) => {
+      const next = new Set(prev);
+      for (let p = path; p; p = parentPath(p)) next.add(p);
       return next;
     });
 
-  const context: TreeContext = { open, toggle, onRemove, onRemoveFolder, onSettings, pictures };
+  const move = async (item: DragItem, destination: string) => {
+    await onMove(item, destination);
+    if (item.type === "folder") {
+      const to = folderMoveTarget(item.path, destination);
+      setOpen((prev) => new Set([...prev].map((p) => rebase(p, item.path, to))));
+    }
+    if (destination) reveal(destination);
+  };
+
+  const rename = async (node: FolderNode, name: string) => {
+    await onRenameFolder(node, name);
+    const to = renameTarget(node.path, name);
+    setOpen((prev) => new Set([...prev].map((p) => rebase(p, node.path, to))));
+  };
+
+  // ---- drag and drop between rows ------------------------------------------
+  const dragHandlers = (target: Target, dropPath: string | null) => ({
+    draggable: renaming === null,
+    onDragStart: (e: DragEvent) => {
+      const item = dragItemFor(target);
+      e.dataTransfer.setData(INTERNAL_DRAG_TYPE, encodeDragItem(item));
+      e.dataTransfer.effectAllowed = "move";
+      setDragItem(item);
+      setMenu(null);
+    },
+    onDragEnd: () => {
+      setDragItem(null);
+      setDropTarget(null);
+    },
+    ...(dropPath === null ? {} : dropHandlers(dropPath)),
+  });
+
+  const dropHandlers = (path: string) => ({
+    onDragOver: (e: DragEvent) => {
+      // Only our own rows; files from outside go to the window-level upload instead.
+      if (!dragItem) return;
+      if (!canDropOn(dragItem, path)) {
+        setDropTarget((cur) => (cur === path ? null : cur));
+        return;
+      }
+      e.preventDefault();
+      e.stopPropagation();
+      e.dataTransfer.dropEffect = "move";
+      setDropTarget(path);
+    },
+    onDragLeave: (e: DragEvent) => {
+      if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+      setDropTarget((cur) => (cur === path ? null : cur));
+    },
+    onDrop: (e: DragEvent) => {
+      const item = dragItem ?? decodeDragItem(e.dataTransfer.getData(INTERNAL_DRAG_TYPE));
+      setDropTarget(null);
+      setDragItem(null);
+      if (!item || !canDropOn(item, path)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      void move(item, path);
+    },
+  });
+
+  // ---- actions ----------------------------------------------------------------
+  const menuItems = (target: Target): MenuItem[] => {
+    const items: MenuItem[] = [
+      { key: "move", label: t("action.move"), onSelect: () => setDialog({ kind: "move", item: dragItemFor(target) }) },
+    ];
+    if (target.type === "folder") {
+      items.push({ key: "rename", label: t("action.rename"), onSelect: () => setRenaming(target.node.path) });
+      items.push({ key: "remove", label: t("action.remove"), danger: true, onSelect: () => setDialog({ kind: "removeFolder", node: target.node }) });
+    } else {
+      if (canDescribe(target.doc)) {
+        items.push({
+          key: "describe",
+          label: t(target.doc.pictures_status === "done" ? "pictures.action.again" : "pictures.action"),
+          onSelect: () => setDialog({ kind: "describe", doc: target.doc }),
+        });
+      }
+      items.push({ key: "remove", label: t("action.remove"), danger: true, onSelect: () => setDialog({ kind: "removeDoc", doc: target.doc }) });
+    }
+    return items;
+  };
+
+  const openMenuAt = (target: Target, at: { x: number; y: number }) => setMenu({ target, at });
+
+  const ctx: TreeContext = {
+    open,
+    selectedDocId: selectedDocId ?? null,
+    dropTarget,
+    renaming,
+    setExpanded,
+    openDoc: props.onOpenDoc,
+    openMenuAt,
+    dragHandlers,
+    startRename: (path) => setRenaming(path),
+    stopRename: () => setRenaming(null),
+    rename,
+    askRemove: (target) =>
+      setDialog(target.type === "doc" ? { kind: "removeDoc", doc: target.doc } : { kind: "removeFolder", node: target.node }),
+  };
+
+  const hint = t("sidebar.add.hint");
 
   return (
     <aside className="sidebar">
@@ -58,27 +233,14 @@ export function Sidebar({ docs, onAdd, onRemove, onRemoveFolder, onSettings, pic
         <span className="brand-tag">{t("app.tagline")}</span>
       </div>
       <div className="add">
-        <button
-          type="button"
-          className="btn btn-primary btn-add"
-          onClick={() => fileInput.current?.click()}
-          aria-describedby="add-hint"
-        >
-          <Icon name="plus" />
+        <button type="button" className="btn btn-primary btn-add" title={hint} onClick={() => fileInput.current?.click()}>
+          <Icon name="plus" size={18} />
           {t("sidebar.add")}
         </button>
-        <button
-          type="button"
-          className="btn btn-secondary btn-add-folder"
-          onClick={() => folderInput.current?.click()}
-          aria-describedby="add-hint"
-        >
-          <Icon name="folder" size={18} />
+        <button type="button" className="link-btn add-folder" title={hint} onClick={() => folderInput.current?.click()}>
+          <Icon name="folder" size={16} />
           {t("sidebar.addFolder")}
         </button>
-        <p id="add-hint" className="add-hint">
-          {t("sidebar.add.hint")}
-        </p>
       </div>
       <input
         ref={fileInput}
@@ -103,279 +265,334 @@ export function Sidebar({ docs, onAdd, onRemove, onRemoveFolder, onSettings, pic
           if (items.length) onAdd(items);
         }}
       />
-      <h2 className="sidebar-title">{t("sidebar.title")}</h2>
+      <h2 className={`sidebar-title${dropTarget === "" ? " is-drop-target" : ""}`} {...dropHandlers("")}>
+        {t("sidebar.title")}
+      </h2>
       {docs && docs.length === 0 && <p className="sidebar-empty">{t("sidebar.empty")}</p>}
-      <ul className="doc-list">
-        <TreeContents node={tree} ctx={context} />
+      <ul className="tree">
+        <TreeContents node={tree} depth={0} ctx={ctx} />
       </ul>
+
+      {menu && (
+        <ActionMenu
+          items={menuItems(menu.target)}
+          at={menu.at}
+          label={t("sidebar.actions", {
+            name: menu.target.type === "doc" ? menu.target.doc.filename : menu.target.node.name,
+          })}
+          onClose={() => setMenu(null)}
+        />
+      )}
+      {dialog?.kind === "move" && <MoveDialog item={dialog.item} tree={tree} onMove={move} onClose={() => setDialog(null)} />}
+      {dialog?.kind === "removeDoc" && (
+        <ConfirmDialog
+          title={t("remove.doc.title")}
+          confirmLabel={t("doc.remove")}
+          danger
+          onConfirm={() => onRemove(dialog.doc)}
+          onClose={() => setDialog(null)}
+        >
+          <p>{t("doc.remove.confirm", { name: dialog.doc.filename })}</p>
+        </ConfirmDialog>
+      )}
+      {dialog?.kind === "removeFolder" && (
+        <ConfirmDialog
+          title={t("remove.folder.title")}
+          confirmLabel={t("doc.remove")}
+          danger
+          onConfirm={() => onRemoveFolder(dialog.node)}
+          onClose={() => setDialog(null)}
+        >
+          <p>{plural(t, "folder.remove.confirm", dialog.node.count, { name: dialog.node.name })}</p>
+        </ConfirmDialog>
+      )}
+      {dialog?.kind === "describe" && (
+        <DescribeDialog
+          doc={dialog.doc}
+          hasKey={pictures.hasKey}
+          estimate={pictures.estimate}
+          describe={pictures.describe}
+          onSettings={onSettings}
+          onClose={() => setDialog(null)}
+        />
+      )}
     </aside>
   );
 }
 
 interface TreeContext {
   open: Set<string>;
-  toggle: (path: string) => void;
-  onRemove: (doc: Doc) => Promise<void>;
-  onRemoveFolder: (folder: FolderNode) => Promise<void>;
-  onSettings: () => void;
-  pictures: PictureActions;
+  selectedDocId: number | null;
+  dropTarget: string | null;
+  renaming: string | null;
+  setExpanded: (path: string, expanded: boolean) => void;
+  openDoc: (doc: Doc) => void;
+  openMenuAt: (target: Target, at: { x: number; y: number }) => void;
+  dragHandlers: (target: Target, dropPath: string | null) => Record<string, unknown>;
+  startRename: (path: string) => void;
+  stopRename: () => void;
+  rename: (node: FolderNode, name: string) => Promise<void>;
+  askRemove: (target: Target) => void;
 }
 
-function TreeContents({ node, ctx }: { node: FolderNode; ctx: TreeContext }) {
+function TreeContents({ node, depth, ctx }: { node: FolderNode; depth: number; ctx: TreeContext }) {
   return (
     <>
       {node.folders.map((f) => (
-        <FolderItem key={f.path} node={f} ctx={ctx} />
+        <FolderRow key={f.path} node={f} depth={depth} ctx={ctx} />
       ))}
       {node.docs.map((doc) => (
-        <DocItem key={doc.id} doc={doc} ctx={ctx} />
+        <DocRow key={doc.id} doc={doc} depth={depth} ctx={ctx} />
       ))}
     </>
   );
 }
 
-function FolderItem({ node, ctx }: { node: FolderNode; ctx: TreeContext }) {
+const indent = (depth: number) => ({ paddingLeft: `${0.35 + depth * 0.95}rem` });
+
+/** Opens the ⋯ menu below its button. */
+const menuBelow = (el: HTMLElement) => {
+  const r = el.getBoundingClientRect();
+  return { x: r.right - 200, y: r.bottom + 4 };
+};
+
+interface RowProps {
+  target: Target;
+  depth: number;
+  name: string;
+  tooltip: string;
+  icon: ReactNode;
+  meta?: ReactNode;
+  expanded?: boolean;
+  selected?: boolean;
+  dropPath: string | null;
+  ctx: TreeContext;
+  onActivate: () => void;
+  extraKeys?: (e: React.KeyboardEvent) => boolean;
+}
+
+function Row({ target, depth, name, tooltip, icon, meta, expanded, selected, dropPath, ctx, onActivate, extraKeys }: RowProps) {
   const t = useT();
-  const [confirming, setConfirming] = useState(false);
-  const [busy, setBusy] = useState(false);
+  const isDrop = dropPath !== null && ctx.dropTarget === dropPath;
+  return (
+    <div className={`row${selected ? " is-selected" : ""}${isDrop ? " is-drop-target" : ""}`}>
+      <div
+        role="button"
+        tabIndex={0}
+        className="row-main"
+        style={indent(depth)}
+        title={tooltip}
+        aria-expanded={expanded}
+        aria-current={selected ? "true" : undefined}
+        onClick={onActivate}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          ctx.openMenuAt(target, { x: e.clientX, y: e.clientY });
+        }}
+        onKeyDown={(e) => {
+          if (e.target !== e.currentTarget) return;
+          if (extraKeys?.(e)) return;
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            onActivate();
+          } else if (e.key === "Delete" || e.key === "Backspace") {
+            e.preventDefault();
+            ctx.askRemove(target);
+          } else if (e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey)) {
+            e.preventDefault();
+            ctx.openMenuAt(target, menuBelow(e.currentTarget));
+          }
+        }}
+        {...ctx.dragHandlers(target, dropPath)}
+      >
+        {target.type === "folder" ? (
+          <span className={`chevron${expanded ? " is-open" : ""}`} aria-hidden="true">
+            <Icon name="chevron" size={14} />
+          </span>
+        ) : (
+          <span className="chevron" aria-hidden="true" />
+        )}
+        {icon}
+        <span className="row-name">{name}</span>
+        {meta != null && meta !== "" && <span className="row-meta">{meta}</span>}
+      </div>
+      <button
+        type="button"
+        className="row-more"
+        aria-label={t("sidebar.actions", { name })}
+        aria-haspopup="menu"
+        title={t("sidebar.actions", { name })}
+        onClick={(e) => ctx.openMenuAt(target, menuBelow(e.currentTarget))}
+      >
+        <Icon name="more" size={18} />
+      </button>
+    </div>
+  );
+}
+
+function FolderRow({ node, depth, ctx }: { node: FolderNode; depth: number; ctx: TreeContext }) {
+  const t = useT();
   const expanded = ctx.open.has(node.path);
   const status = folderStatus(node, t);
+  const busy = status !== "";
+  const target: Target = { type: "folder", node };
 
   return (
-    <li className="folder">
-      <div className="folder-row">
-        <button type="button" className="folder-toggle" aria-expanded={expanded} onClick={() => ctx.toggle(node.path)}>
-          <span className={`chevron${expanded ? " is-open" : ""}`}>
-            <Icon name="chevron" size={16} />
-          </span>
-          <span className="folder-icon">
-            <Icon name="folder" size={20} />
-          </span>
-          <span className="folder-main">
-            <span className="folder-name" title={node.name}>
-              {node.name}
-            </span>
-            <span className="doc-meta">{plural(t, "folder.docs", node.count)}</span>
-            {status && <span className="folder-status">{status}</span>}
-          </span>
-        </button>
-        {!confirming && (
-          <button
-            type="button"
-            className="icon-btn doc-remove"
-            onClick={() => setConfirming(true)}
-            aria-label={t("folder.remove.label", { name: node.name })}
-            title={t("doc.remove")}
-          >
-            <Icon name="trash" size={18} />
-          </button>
-        )}
-      </div>
-      {confirming && (
-        <div className="confirm">
-          <p>{plural(t, "folder.remove.confirm", node.count, { name: node.name })}</p>
-          <div className="confirm-actions">
-            <button
-              type="button"
-              className="btn btn-danger btn-small"
-              disabled={busy}
-              onClick={async () => {
-                setBusy(true);
-                try {
-                  await ctx.onRemoveFolder(node);
-                } finally {
-                  setBusy(false);
-                  setConfirming(false);
-                }
-              }}
-            >
-              {t("doc.remove")}
-            </button>
-            <button type="button" className="btn btn-quiet btn-small" onClick={() => setConfirming(false)}>
-              {t("common.cancel")}
-            </button>
-          </div>
-        </div>
+    <li>
+      {ctx.renaming === node.path ? (
+        <RenameRow node={node} depth={depth} ctx={ctx} />
+      ) : (
+        <Row
+          target={target}
+          depth={depth}
+          name={node.name}
+          tooltip={[node.path, plural(t, "folder.docs", node.count), status].filter(Boolean).join("\n")}
+          icon={<KindIcon kind="folder" />}
+          meta={
+            <>
+              {busy && <span className="row-dot" aria-label={status} />}
+              {node.count}
+            </>
+          }
+          expanded={expanded}
+          dropPath={node.path}
+          ctx={ctx}
+          onActivate={() => ctx.setExpanded(node.path, !expanded)}
+          extraKeys={(e) => {
+            if (e.key === "ArrowRight" && !expanded) ctx.setExpanded(node.path, true);
+            else if (e.key === "ArrowLeft" && expanded) ctx.setExpanded(node.path, false);
+            else if (e.key === "F2") ctx.startRename(node.path);
+            else return false;
+            e.preventDefault();
+            return true;
+          }}
+        />
       )}
       {expanded && (
-        <ul className="folder-children">
-          <TreeContents node={node} ctx={ctx} />
+        <ul className="tree-children">
+          <TreeContents node={node} depth={depth + 1} ctx={ctx} />
         </ul>
       )}
     </li>
   );
 }
 
-type PictureConfirm =
-  | { kind: "closed" }
-  | { kind: "nokey" }
-  | { kind: "loading" }
-  | { kind: "ready"; estimate: PictureEstimate | null };
-
-function DocItem({ doc, ctx }: { doc: Doc; ctx: TreeContext }) {
+function RenameRow({ node, depth, ctx }: { node: FolderNode; depth: number; ctx: TreeContext }) {
   const t = useT();
-  const lang = useLang();
-  const [confirming, setConfirming] = useState(false);
+  const [value, setValue] = useState(node.name);
+  const [invalid, setInvalid] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [pictureConfirm, setPictureConfirm] = useState<PictureConfirm>({ kind: "closed" });
+  const input = useRef<HTMLInputElement>(null);
 
-  const pct = Math.round(Math.max(0, Math.min(1, doc.progress)) * 100);
-  const pictureLine = doc.status === "ready" ? pictureStatusLabel(doc, t, lang) : "";
+  useEffect(() => {
+    input.current?.focus();
+    input.current?.select();
+  }, []);
 
-  const askDescribe = async () => {
-    if (!ctx.pictures.hasKey) {
-      setPictureConfirm({ kind: "nokey" });
+  const commit = async () => {
+    const name = validateFolderName(value);
+    if (name == null) {
+      setInvalid(true);
       return;
     }
-    setPictureConfirm({ kind: "loading" });
+    if (name === node.name) {
+      ctx.stopRename();
+      return;
+    }
+    setBusy(true);
     try {
-      setPictureConfirm({ kind: "ready", estimate: await ctx.pictures.estimate([doc.id]) });
+      await ctx.rename(node, name);
+      ctx.stopRename();
     } catch {
-      setPictureConfirm({ kind: "ready", estimate: null });
+      setBusy(false);
     }
   };
 
   return (
-    <li className={`doc is-${doc.status}`}>
-      <div className="doc-row">
-        <KindBadge kind={doc.kind} />
-        <div className="doc-main">
-          <span className="doc-name" title={doc.filename}>
-            {doc.filename}
-          </span>
-          {doc.status === "ready" && <span className="doc-meta">{docMeta(doc, t, lang)}</span>}
-          {doc.status === "queued" && <span className="doc-meta">{t("doc.status.queued")}</span>}
-          {doc.status === "processing" && (
-            <>
-              <span className="doc-meta">{t("doc.status.processing", { pct })}</span>
-              <span className="progress" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct}>
-                <span style={{ width: `${pct}%` }} />
-              </span>
-            </>
-          )}
-          {doc.status === "error" && <span className="doc-error">{docErrorMessage(doc.error, t)}</span>}
-          {pictureLine && (
-            <span className={`doc-pictures${doc.pictures_status === "error" ? " is-error" : ""}`}>{pictureLine}</span>
-          )}
-          {doc.pictures_status === "processing" && doc.pictures > 0 && (
-            <span
-              className="progress"
-              role="progressbar"
-              aria-valuemin={0}
-              aria-valuemax={doc.pictures}
-              aria-valuenow={doc.pictures_done}
-            >
-              <span style={{ width: `${Math.round((doc.pictures_done / doc.pictures) * 100)}%` }} />
-            </span>
-          )}
-          {canDescribe(doc) && pictureConfirm.kind === "closed" && (
-            <button type="button" className="link-btn doc-action" onClick={askDescribe}>
-              {t(doc.pictures_status === "done" ? "pictures.action.again" : "pictures.action")}
-            </button>
-          )}
-        </div>
-        {!confirming && (
-          <button
-            type="button"
-            className="icon-btn doc-remove"
-            onClick={() => setConfirming(true)}
-            aria-label={t("doc.remove.label", { name: doc.filename })}
-            title={t("doc.remove")}
-          >
-            <Icon name="trash" size={18} />
-          </button>
-        )}
+    <div className="row is-renaming">
+      <div className="row-main" style={indent(depth)}>
+        <span className="chevron" aria-hidden="true" />
+        <KindIcon kind="folder" />
+        <input
+          ref={input}
+          className="rename-input"
+          aria-label={t("rename.label", { name: node.name })}
+          aria-invalid={invalid}
+          value={value}
+          disabled={busy}
+          onChange={(e) => {
+            setValue(e.target.value);
+            setInvalid(false);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              void commit();
+            } else if (e.key === "Escape") {
+              e.preventDefault();
+              ctx.stopRename();
+            }
+          }}
+          onBlur={() => {
+            if (busy) return;
+            if (validateFolderName(value) == null || value.trim() === node.name) ctx.stopRename();
+            else void commit();
+          }}
+        />
       </div>
-      {pictureConfirm.kind !== "closed" && (
-        <div className="confirm is-calm">
-          {pictureConfirm.kind === "nokey" ? (
-            <>
-              <p>{t("pictures.confirm.nokey")}</p>
-              <div className="confirm-actions">
-                <button type="button" className="btn btn-secondary btn-small" onClick={ctx.onSettings}>
-                  {t("chat.openSettings")}
-                </button>
-                <button type="button" className="btn btn-quiet btn-small" onClick={() => setPictureConfirm({ kind: "closed" })}>
-                  {t("common.cancel")}
-                </button>
-              </div>
-            </>
-          ) : pictureConfirm.kind === "loading" ? (
-            <p>{t("pictures.confirm.loading")}</p>
-          ) : (
-            <>
-              <p>
-                {t("pictures.confirm", {
-                  pictures: plural(t, "pictures.count", doc.pictures),
-                  provider: providerLabel(pictureConfirm.estimate?.provider ?? null) || "—",
-                })}
-              </p>
-              {pictureConfirm.estimate && <p className="muted">{costPhrase(pictureConfirm.estimate, t, lang)}.</p>}
-              <div className="confirm-actions">
-                <button
-                  type="button"
-                  className="btn btn-primary btn-small"
-                  disabled={busy}
-                  onClick={async () => {
-                    setBusy(true);
-                    try {
-                      await ctx.pictures.describe(doc);
-                    } finally {
-                      setBusy(false);
-                      setPictureConfirm({ kind: "closed" });
-                    }
-                  }}
-                >
-                  {t("pictures.describe")}
-                </button>
-                <button type="button" className="btn btn-quiet btn-small" onClick={() => setPictureConfirm({ kind: "closed" })}>
-                  {t("common.cancel")}
-                </button>
-              </div>
-            </>
-          )}
-        </div>
+      {invalid && (
+        <p className="row-error" style={indent(depth + 2)}>
+          {t("folder.name.invalid")}
+        </p>
       )}
-      {confirming && (
-        <div className="confirm">
-          <p>{t("doc.remove.confirm", { name: doc.filename })}</p>
-          <div className="confirm-actions">
-            <button
-              type="button"
-              className="btn btn-danger btn-small"
-              disabled={busy}
-              onClick={async () => {
-                setBusy(true);
-                try {
-                  await ctx.onRemove(doc);
-                } finally {
-                  setBusy(false);
-                  setConfirming(false);
-                }
-              }}
-            >
-              {t("doc.remove")}
-            </button>
-            <button type="button" className="btn btn-quiet btn-small" onClick={() => setConfirming(false)}>
-              {t("common.cancel")}
-            </button>
-          </div>
-        </div>
-      )}
-    </li>
+    </div>
   );
 }
 
-function docMeta(doc: Doc, t: ReturnType<typeof useT>, lang: string): string {
-  if (doc.pages != null && (doc.kind === "pdf" || doc.kind === "pptx" || doc.kind === "xlsx")) {
-    return plural(t, `doc.count.${doc.kind}`, doc.pages);
-  }
-  return formatSize(doc.size, lang);
-}
+function DocRow({ doc, depth, ctx }: { doc: Doc; depth: number; ctx: TreeContext }) {
+  const t = useT();
+  const lang = useLang();
+  const target: Target = { type: "doc", doc };
+  const pct = Math.round(Math.max(0, Math.min(1, doc.progress)) * 100);
 
-export function formatSize(bytes: number, lang: string): string {
-  const fmt = (n: number, digits: number) => n.toLocaleString(lang, { maximumFractionDigits: digits });
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${fmt(bytes / 1024, 0)} KB`;
-  return `${fmt(bytes / (1024 * 1024), 1)} MB`;
+  let meta: ReactNode = null;
+  if (doc.status === "processing") meta = t("row.reading", { pct });
+  else if (doc.status === "queued") meta = t("row.waiting");
+  else if (doc.status === "error") meta = <span className="row-problem" aria-label={t("row.problem")}>!</span>;
+  else if (doc.pictures > 0 && (doc.pictures_status === "processing" || doc.pictures_status === "queued")) {
+    meta = t("row.pictures", { done: doc.pictures_done, total: doc.pictures });
+  }
+
+  const details = [
+    doc.filename,
+    doc.pages != null && (doc.kind === "pdf" || doc.kind === "pptx" || doc.kind === "xlsx") ? plural(t, `doc.count.${doc.kind}`, doc.pages) : "",
+    doc.status === "ready" ? pictureStatusLabel(doc, t, lang) : "",
+  ].filter(Boolean);
+
+  return (
+    <li>
+      <Row
+        target={target}
+        depth={depth}
+        name={doc.filename}
+        tooltip={details.join("\n")}
+        icon={<KindIcon kind={doc.kind} />}
+        meta={meta}
+        selected={ctx.selectedDocId === doc.id}
+        dropPath={null}
+        ctx={ctx}
+        onActivate={() => ctx.openDoc(doc)}
+      />
+      {doc.status === "error" && (
+        <p className="row-error" style={indent(depth + 2)}>
+          {docErrorMessage(doc.error, t)}
+        </p>
+      )}
+      {doc.status === "ready" && doc.pictures_status === "error" && (
+        <p className="row-error" style={indent(depth + 2)}>
+          {pictureStatusLabel(doc, t, lang)}
+        </p>
+      )}
+    </li>
+  );
 }
