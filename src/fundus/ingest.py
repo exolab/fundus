@@ -139,12 +139,20 @@ class Ingestor:
             status = {"off": "skipped", "always": "queued"}.get(self.picture_mode(), "pending")
         self.library.set_pictures(doc.id, len(keys), status, done=len(described))
 
+    @staticmethod
+    def _picture_text(doc: Document, text: str) -> str:
+        return f"{Path(doc.filename).stem} – Bild\n{text}"
+
+    def index_picture(self, doc: Document, page: int | None, location: str, text: str):
+        """Make one new description searchable right away; index_pictures later rebuilds them all."""
+        vectors = self.embedder.embed_passages([self._picture_text(doc, text)])
+        self.library.add_chunks(doc.id, [Chunk(text=text, page=page, location=location)], vectors, "picture")
+
     def index_pictures(self, doc: Document):
         descriptions = self.library.picture_descriptions(doc.id)
-        title = Path(doc.filename).stem
         chunks = [Chunk(text=d["text"], page=d["page"], location=d["location"]) for d in descriptions]
         vectors = (
-            self.embedder.embed_passages([f"{title} – Bild\n{c.text}" for c in chunks]) if chunks else []
+            self.embedder.embed_passages([self._picture_text(doc, c.text) for c in chunks]) if chunks else []
         )
         self.library.replace_chunks(doc.id, chunks, vectors, origin="picture")
 

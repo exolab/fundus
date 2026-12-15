@@ -22,9 +22,10 @@ PDF_RENDER_SCALE = 1.5  # the whole page is sent, so captions and labels around 
 # Images go out at most 1568 px on the long side and 1.15 MP (Claude's sweet spot; fine for OpenAI too).
 MAX_EDGE = 1568
 MAX_AREA = 1_150_000
-# Per-picture estimate: ≈1550 image tokens + prompt in, a description plus brief thinking out.
+# Per-picture estimate: ≈1550 image tokens + prompt in; out a description plus brief thinking —
+# a real Haiku 5.5 run averaged ≈700 output tokens per picture.
 ESTIMATE_INPUT_TOKENS = 1800
-ESTIMATE_OUTPUT_TOKENS = 400
+ESTIMATE_OUTPUT_TOKENS = 700
 
 
 @dataclass

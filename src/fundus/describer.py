@@ -57,6 +57,7 @@ class PictureWorker:
                 self.library.save_picture_description(
                     doc.id, picture.key, picture.page, picture.location, text
                 )
+                self.ingestor.index_picture(doc, picture.page, picture.location, text)
                 done += 1
                 self.library.set_picture_progress(doc.id, done)
         except LlmError as exc:

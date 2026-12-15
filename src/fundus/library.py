@@ -442,6 +442,29 @@ class Library:
                 (doc_id, doc_id),
             )
 
+    def add_chunks(self, doc_id: int, chunks: list, vectors, origin: str):
+        """Append passages without touching existing ones (e.g. one new picture description)."""
+        db = self._db()
+        with self._write_lock, db:
+            start = db.execute(
+                "select coalesce(max(ord) + 1, 0) from chunks where document_id = ?", (doc_id,)
+            ).fetchone()[0]
+            for ord_, (chunk, vector) in enumerate(zip(chunks, vectors, strict=True), start=start):
+                cur = db.execute(
+                    "insert into chunks(document_id, ord, page, location, text, origin) values (?,?,?,?,?,?)",
+                    (doc_id, ord_, chunk.page, chunk.location, chunk.text, origin),
+                )
+                db.execute("insert into chunks_fts(rowid, text) values (?, ?)", (cur.lastrowid, chunk.text))
+                db.execute(
+                    "insert into vec_chunks(rowid, embedding) values (?, ?)",
+                    (cur.lastrowid, sqlite_vec.serialize_float32(np.asarray(vector, dtype=np.float32))),
+                )
+            db.execute(
+                "update documents set chunk_count = (select count(*) from chunks where document_id = ?) "
+                "where id = ?",
+                (doc_id, doc_id),
+            )
+
     def delete_document(self, doc_id: int) -> Document | None:
         doc = self.get_document(doc_id)
         if doc is None:

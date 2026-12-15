@@ -111,3 +111,13 @@ def test_estimate_uses_the_price_list():
     assert cost == pytest.approx(10 * (ESTIMATE_INPUT_TOKENS * 4 + ESTIMATE_OUTPUT_TOKENS * 20) / 1e6)
     assert estimated is False
     assert estimate_cost("mystery-model", 3) == (None, False)
+
+
+def test_estimate_does_not_promise_less_than_real_runs_cost():
+    # Real run, 11 pictures with claude-haiku-5-5 (2026-12-15): 13411 input + 7656 output tokens = $0.0052,
+    # i.e. ≈ $0.00047 per picture. The estimate shown before describing must not be lower than that.
+    observed_per_picture = (13411 * 0.10 + 7656 * 0.50) / 1e6 / 11
+
+    estimate, _ = estimate_cost("claude-haiku-5-5", 1)
+
+    assert estimate >= observed_per_picture

@@ -144,3 +144,23 @@ def test_skipping_and_nothing_to_do(library, ingestor, embedder, tmp_path):
 
     assert library.get_document(doc_id).pictures_status == "skipped"
     assert make_worker(library, ingestor, embedder, FakeDescriber()).process_next() is False
+
+
+def test_each_description_is_searchable_as_soon_as_it_is_written(library, ingestor, embedder, tmp_path):
+    doc_id = ready_doc(ingestor, tmp_path)
+    library.queue_pictures([doc_id])
+    searchable_before_call = []
+
+    class Watching(FakeDescriber):
+        def __call__(self, image, filename, page):
+            hits = library.search(
+                "Wagenheber Markierung", embedder.embed_query("Wagenheber Markierung"), limit=20
+            )
+            searchable_before_call.append(sum(1 for h in hits if h.origin == "picture"))
+            return super().__call__(image, filename, page)
+
+    make_worker(library, ingestor, embedder, Watching()).process_next()
+
+    assert searchable_before_call == [0, 1, 2]
+    hits = library.search("Wagenheber Markierung", embedder.embed_query("Wagenheber Markierung"), limit=20)
+    assert sum(1 for h in hits if h.origin == "picture") == 3  # and no duplicates after the final re-index
