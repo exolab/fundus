@@ -7,11 +7,15 @@ from the address.
 
 ## Auth
 
-Every `/api/*` request must carry the per-launch secret, either as header
-`X-Fundus-Token: <secret>` or, for URLs used directly by `<img>`/pdf.js, as query
-parameter `?token=<secret>`. Missing or wrong token → `401`. The server also
-rejects requests whose `Host` header is not `127.0.0.1:<port>` or
-`localhost:<port>` (`403`). Static UI files (`/`, `/assets/*`) need no token.
+Every `/api/*` request must carry the per-launch secret in the header
+`X-Fundus-Token: <secret>`. Only `GET /api/documents/{id}/file` — used directly by
+`<img>` and pdf.js, which cannot set headers — may pass it as `?token=<secret>`
+instead. Missing or wrong token → `401`. The server also rejects requests whose
+`Host` header is not `127.0.0.1:<port>` or `localhost:<port>` (`403`). Static UI
+files (`/`, `/assets/*`) need no token. Every response carries a strict
+Content-Security-Policy, `nosniff`, `X-Frame-Options: DENY` and
+`Referrer-Policy: no-referrer`; originals other than PDFs and images are served as
+sandboxed downloads.
 
 Development: `uv run python -m fundus --headless --port 8899 --token dev` runs
 only the server. The Vite dev server proxies `/api` to it.
