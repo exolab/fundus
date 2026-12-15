@@ -729,3 +729,23 @@ def test_status_reports_picture_progress(client):
         "current": None,
         "cost_usd": 0,
     }
+
+
+def test_opened_copies_are_marked_as_from_the_internet_and_removed_with_the_document(
+    library, ingestor, embedder, secrets, static, tmp_path
+):
+    marked, opened = [], []
+    app = api_module.create_app(
+        library=library, ingestor=ingestor, embedder=embedder, secrets=secrets, token=TOKEN,
+        allowed_hosts={"testserver"}, static_dir=static, open_file=opened.append, mark_file=marked.append,
+        scratch_dir=tmp_path / "scratch", downloads_dir=tmp_path / "Downloads",
+    )  # fmt: skip
+    client = TestClient(app, headers={"X-Fundus-Token": TOKEN})
+    doc_id = upload(client, ("rechnung‮fdp.html", b"<p>x</p>")).json()["results"][0]["document"]["id"]
+
+    client.post(f"/api/documents/{doc_id}/open")
+
+    assert marked == opened
+    assert opened[0].name == "rechnungfdp.html"
+    client.delete(f"/api/documents/{doc_id}")
+    assert not opened[0].exists()

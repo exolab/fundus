@@ -5,10 +5,7 @@ import io
 import json
 import logging
 import mimetypes
-import os
 import shutil
-import subprocess
-import sys
 from collections.abc import Callable, Iterator
 from dataclasses import asdict
 from pathlib import Path, PurePosixPath
@@ -31,6 +28,7 @@ from .library import (
     VECTOR_MARGIN,
     VECTOR_MAX_DISTANCE,
 )
+from .osfiles import mark_from_internet, open_with_os, safe_filename
 
 log = logging.getLogger(__name__)
 
@@ -102,15 +100,6 @@ def clean_folder(path: str) -> str:
     return "/".join(parts[:20])
 
 
-def open_with_os(path: Path):
-    if sys.platform == "darwin":
-        subprocess.run(["open", str(path)], check=False)
-    elif sys.platform == "win32":
-        os.startfile(str(path))  # type: ignore[attr-defined]
-    else:
-        subprocess.run(["xdg-open", str(path)], check=False)
-
-
 def _event(name: str, data) -> str:
     return f"event: {name}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
 
@@ -126,6 +115,7 @@ def create_app(
     static_dir: Path | None,
     scratch_dir: Path,
     open_file: Callable[[Path], None] = open_with_os,
+    mark_file: Callable[[Path], None] = mark_from_internet,
     downloads_dir: Path | None = None,
     pictures_worker=None,
 ) -> FastAPI:
@@ -258,12 +248,18 @@ def create_app(
         folder = clean_folder(path)
         if not folder:
             return JSONResponse({"error": "path required"}, status_code=400)
-        deleted = sum(1 for doc in library.documents_in_folder(folder) if ingestor.delete(doc.id))
+        deleted = sum(1 for doc in library.documents_in_folder(folder) if remove(doc.id))
         return {"deleted": deleted}
+
+    def remove(doc_id: int) -> bool:
+        if not ingestor.delete(doc_id):
+            return False
+        shutil.rmtree(scratch_dir / str(doc_id), ignore_errors=True)  # copies made by "open original"
+        return True
 
     @app.delete("/api/documents/{doc_id}")
     def delete(doc_id: int):
-        if not ingestor.delete(doc_id):
+        if not remove(doc_id):
             return JSONResponse({"error": "not found"}, status_code=404)
         return Response(status_code=204)
 
@@ -289,9 +285,10 @@ def create_app(
         doc, missing = document_or_404(doc_id)
         if missing:
             return missing
-        target = scratch_dir / str(doc.id) / doc.filename
+        target = scratch_dir / str(doc.id) / safe_filename(doc.filename)
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ingestor.path_of(doc), target)
+        mark_file(target)  # keeps Office's Protected View etc. for files from mail or the web
         open_file(target)
         return Response(status_code=204)
 
