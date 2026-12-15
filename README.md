@@ -1,3 +1,91 @@
 # Fundus
 
-Desktop app: drop in documents, search them, ask questions about them.
+A desktop app for macOS and Windows: drop in documents (PDF, Word, Excel, PowerPoint,
+text, photos and scans), search them, and — with your own Claude or ChatGPT key — ask
+questions about them. *"How do I change a tire?"* → a step-by-step answer citing the
+manual's pages.
+
+- Everything is read, indexed and searched **on the computer**. Nothing leaves it unless you
+  ask the AI a question; then only the question and the few matching passages are sent to
+  the provider you chose.
+- Works offline for adding and searching documents. German and English.
+
+## For the person using it
+
+### Install on a Mac (Apple Silicon)
+
+1. Open `Fundus-…-macOS-arm64.dmg` and drag **Fundus** onto **Applications**.
+2. Open Fundus from Applications. The first time, macOS says it cannot check the app —
+   click **Done**, then open **System Settings → Privacy & Security**, scroll down and click
+   **Open Anyway** next to "Fundus", confirm with your password. Only needed once.
+   (Not needed once the app is signed with an Apple Developer ID — see *Signing* below.
+   Also not needed if the app is copied over from a USB stick instead of downloaded.)
+
+### Install on Windows 10/11
+
+1. Run `Fundus-Setup-….exe`. If Windows shows *"Windows protected your PC"*, click
+   **More info → Run anyway** (only for unsigned builds).
+2. No administrator password is needed. Fundus appears in the Start menu and on the desktop.
+
+### Use it
+
+1. **Add documents**: click *Add documents* or drag files into the window. Each file shows
+   its progress while it is read; scans and photos take longer (text recognition).
+2. **Search**: type words or a question and press Enter. Click a result to see the page.
+3. **Ask** (optional): open *Settings*, choose Claude or ChatGPT and paste an API key from
+   console.anthropic.com or platform.openai.com. Questions are billed by the provider to
+   that key (typically a few cents per question).
+
+Data lives in `~/Library/Application Support/Fundus` (Mac) or
+`%LOCALAPPDATA%\Fundus` (Windows): copies of the documents, the search index and a
+log file in `logs/`. API keys are kept in the Keychain / Windows Credential Manager.
+
+## For developers
+
+Requirements: [uv](https://docs.astral.sh/uv/), Node.js 22.13 or newer.
+
+```bash
+uv sync
+uv run python scripts/fetch_models.py          # embedding model (≈130 MB, checksummed)
+(cd frontend && npm ci && npm run build)       # UI → src/fundus/static
+uv run python -m fundus                        # opens the app window
+
+uv run pytest                                  # backend tests (-m "not slow" skips real models)
+(cd frontend && npm test)                      # UI tests
+```
+
+UI development with hot reload: `uv run python -m fundus --headless --port 8899 --token dev`
+in one terminal, `npm run dev` in `frontend/`, then open `http://localhost:5173/#token=dev`.
+
+### How it works
+
+| Part | Choice |
+|---|---|
+| Window | pywebview (WKWebView on macOS, Edge WebView2 on Windows) around a React UI |
+| Server | FastAPI on `127.0.0.1:<random port>`; every API call needs a per-launch token |
+| Reading files | pypdfium2 (PDF), RapidOCR PP-OCRv6 for scans/photos, python-docx, openpyxl/xlrd, python-pptx, pi-heif |
+| Passages | ~1200 characters, sentence-aligned, never across pages, remember page/sheet/heading |
+| Embeddings | multilingual-e5-small, int8 ONNX, on the CPU (German and English, cross-lingual) |
+| Index | one SQLite file: FTS5 trigram full-text + sqlite-vec vectors, fused by reciprocal rank |
+| Answers | Claude (default `claude-opus-5-5`) or ChatGPT with the user's key, citing `[n]` sources |
+
+The UI ⇄ backend contract is in [docs/api.md](docs/api.md).
+
+### Building the installers
+
+- **macOS**: `bash packaging/build_macos.sh` → `dist/Fundus-<version>-macOS-arm64.dmg`.
+- **Windows**: `pwsh packaging/build_windows.ps1` on a Windows machine with Inno Setup 6 →
+  `dist/Fundus-Setup-<version>.exe`. PyInstaller cannot cross-compile, so from a Mac use the
+  GitHub Actions workflow (`.github/workflows/build.yml`), which builds both and attaches
+  them as artifacts.
+
+### Signing
+
+Unsigned builds work but show the one-time warnings above.
+
+- **macOS**: with an Apple Developer ID (Apple Developer Program), set
+  `MACOS_SIGN_IDENTITY="Developer ID Application: …"` and
+  `MACOS_NOTARY_PROFILE=<name>` (created with `xcrun notarytool store-credentials`) before
+  running `build_macos.sh`; it signs with the hardened runtime, notarizes and staples.
+- **Windows**: sign `Fundus.exe` and the setup with a code-signing certificate (for example
+  Azure Trusted Signing) to avoid the SmartScreen prompt.
