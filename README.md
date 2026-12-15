@@ -104,3 +104,9 @@ Unsigned builds work but show the one-time warnings above.
   running `build_macos.sh`; it signs with the hardened runtime, notarizes and staples.
 - **Windows**: sign `Fundus.exe` and the setup with a code-signing certificate (for example
   Azure Trusted Signing) to avoid the SmartScreen prompt.
+
+## License
+
+Apache License 2.0 — see [LICENSE](LICENSE) and [NOTICE](NOTICE). The app bundles third-party
+software and models under their own licenses, listed in
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

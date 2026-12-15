@@ -3,6 +3,8 @@ name = "fundus"
 version = "0.2.0"
 description = "Add your description here"
 readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
 authors = [
     { name = "Toby Irmer", email = "324111+exolab@users.noreply.github.com" }
 ]

@@ -14,6 +14,9 @@ UNUSED_OCR_ENGINES = ("pytorch", "paddle", "tensorrt", "openvino", "mnn")
 datas = [
     (str(ROOT / "models" / "e5-small"), "models/e5-small"),
     (str(ROOT / "src" / "fundus" / "static"), "fundus/static"),
+    (str(ROOT / "LICENSE"), "licenses"),
+    (str(ROOT / "NOTICE"), "licenses"),
+    (str(ROOT / "THIRD_PARTY_NOTICES.md"), "licenses"),
 ]
 datas += collect_data_files("rapidocr", excludes=["**/networks/**"])
 datas += collect_data_files("reportlab")  # fallback fonts and encodings for PDF export
