@@ -1,7 +1,7 @@
 # Fundus
 
 A desktop app for macOS and Windows: drop in documents (PDF, Word, Excel, PowerPoint,
-text, photos and scans), search them, and — with your own Claude or ChatGPT key — ask
+text, photos and scans — or a zip full of them), search them, and — with your own Claude or ChatGPT key — ask
 questions about them. *"How do I change a tire?"* → a step-by-step answer citing the
 manual's pages.
 
@@ -29,8 +29,9 @@ manual's pages.
 
 ### Use it
 
-1. **Add documents**: click *Add documents* or drag files into the window. Each file shows
-   its progress while it is read; scans and photos take longer (text recognition).
+1. **Add documents**: click *Add documents* or drag files into the window. A zip file adds
+   every document inside it. Each file shows its progress while it is read; scans and photos
+   take longer (text recognition).
 2. **Search**: type words or a question and press Enter. Click a result to see the page.
 3. **Ask** (optional): open *Settings*, choose Claude or ChatGPT and paste an API key from
    console.anthropic.com or platform.openai.com. Questions are billed by the provider to
