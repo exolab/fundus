@@ -83,7 +83,9 @@ def test_api_requires_the_launch_token(make_client):
 
     assert anonymous.get("/api/status").status_code == 401
     assert anonymous.get("/api/status", headers={"X-Fundus-Token": "wrong"}).status_code == 401
-    assert anonymous.get(f"/api/status?token={TOKEN}").status_code == 200
+    # The token in the query string is only for viewing files (pdf.js, <img>); everything else needs the
+    # header, which a web page cannot send cross-origin without a preflight the server never grants.
+    assert anonymous.get(f"/api/status?token={TOKEN}").status_code == 401
 
 
 def test_foreign_host_header_is_rejected(make_client):
@@ -759,3 +761,58 @@ def test_names_and_folders_from_uploads_and_zips_are_cleaned(client):
 
     assert names["rechnungfdp.html"] == ""
     assert names["brieftxt.html"] == "Paket/z/evildir"
+
+
+# -- hardening (security review) -----------------------------------------------------------------
+
+
+def test_query_token_only_unlocks_viewing_files(make_client, make_pdf):
+    client = make_client()
+    doc_id = upload(client, ("a.pdf", make_pdf(["Text genug für eine Seite."]).read_bytes())).json()[
+        "results"
+    ][0]["document"]["id"]
+    anonymous = make_client(token_header=False)
+
+    assert anonymous.get(f"/api/documents/{doc_id}/file?token={TOKEN}").status_code == 200
+    assert anonymous.post(f"/api/documents/{doc_id}/open?token={TOKEN}").status_code == 401
+    assert (
+        anonymous.post(f"/api/documents?token={TOKEN}", files=[("files", ("x.txt", b"x"))]).status_code == 401
+    )
+
+
+def test_security_headers_on_every_response(make_client):
+    client = make_client(token_header=False)
+
+    for response in (client.get("/"), client.get("/api/status")):
+        assert "default-src 'self'" in response.headers["content-security-policy"]
+        assert "frame-ancestors 'none'" in response.headers["content-security-policy"]
+        assert response.headers["x-content-type-options"] == "nosniff"
+        assert response.headers["x-frame-options"] == "DENY"
+        assert response.headers["referrer-policy"] == "no-referrer"
+
+
+def test_only_pdfs_and_images_are_served_inline(client, make_pdf):
+    pdf = upload(client, ("a.pdf", make_pdf(["Text genug für eine Seite."]).read_bytes())).json()["results"][
+        0
+    ]
+    html = upload(client, ("b.html", b"<script>alert(1)</script>")).json()["results"][0]
+
+    inline = client.get(f"/api/documents/{pdf['document']['id']}/file")
+    download = client.get(f"/api/documents/{html['document']['id']}/file")
+
+    assert inline.headers["content-disposition"].startswith("inline")
+    assert download.headers["content-disposition"].startswith("attachment")
+    assert "sandbox" in download.headers["content-security-policy"]
+    assert not download.headers["content-type"].startswith("text/html")
+
+
+def test_key_check_errors_do_not_echo_provider_text(client, monkeypatch):
+    def reject(provider, key):
+        raise LlmError("auth", "Incorrect API key provided: sk-pro***cret")
+
+    monkeypatch.setattr(api_module.llm, "check_key", reject)
+
+    body = client.put("/api/settings/key", json={"provider": "openai", "key": "sk-pro-secret"}).json()
+
+    assert body["code"] == "auth"
+    assert "sk-" not in str(body)

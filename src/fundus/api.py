@@ -5,6 +5,7 @@ import io
 import json
 import logging
 import mimetypes
+import re
 import shutil
 from collections.abc import Callable, Iterator
 from dataclasses import asdict
@@ -35,6 +36,20 @@ log = logging.getLogger(__name__)
 # Passages per question: normal reads enough for most answers; thorough suits answers spread over a manual.
 ANSWER_DEPTH = {"normal": 12, "thorough": 30}
 CONVERT_FOR_DISPLAY = {".heic", ".heif", ".tif", ".tiff"}
+# Originals shown inside the app; everything else is a sandboxed download, so an uploaded .html can
+# never run with the app's origin (and its token).
+INLINE_TYPES = {"application/pdf", "image/png", "image/jpeg", "image/gif", "image/webp", "image/bmp"}
+FILE_PATH = re.compile(r"^/api/documents/\d+/file$")
+SECURITY_HEADERS = {
+    "Content-Security-Policy": (
+        "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; "
+        "img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; worker-src 'self' blob:; "
+        "object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+    ),
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "no-referrer",
+}
 WEB_TYPES = (
     ("text/javascript", ".js"),
     ("text/javascript", ".mjs"),
@@ -126,15 +141,24 @@ def create_app(
 
     app = FastAPI(title="Fundus", version=__version__, docs_url=None, redoc_url=None, openapi_url=None)
 
+    def secured(response):
+        for name, value in SECURITY_HEADERS.items():
+            response.headers.setdefault(name, value)
+        return response
+
     @app.middleware("http")
     async def guard(request, call_next):
         if allowed_hosts and request.headers.get("host", "") not in allowed_hosts:
-            return JSONResponse({"error": "forbidden"}, status_code=403)
+            return secured(JSONResponse({"error": "forbidden"}, status_code=403))
         if request.url.path.startswith("/api/"):
-            supplied = request.headers.get("x-fundus-token") or request.query_params.get("token") or ""
+            supplied = request.headers.get("x-fundus-token") or ""
+            # Only viewing a file may carry the token in the URL (pdf.js and <img> cannot set headers);
+            # every other call needs the header, which pages on other origins cannot send.
+            if not supplied and request.method == "GET" and FILE_PATH.match(request.url.path):
+                supplied = request.query_params.get("token") or ""
             if not hmac.compare_digest(supplied.encode(), token.encode()):
-                return JSONResponse({"error": "unauthorized"}, status_code=401)
-        return await call_next(request)
+                return secured(JSONResponse({"error": "unauthorized"}, status_code=401))
+        return secured(await call_next(request))
 
     def settings_payload() -> dict:
         return {
@@ -275,8 +299,16 @@ def create_app(
             open_image(path).save(buffer, "JPEG", quality=90)
             return Response(buffer.getvalue(), media_type="image/jpeg")
         media_type = mimetypes.guess_type(doc.filename)[0] or "application/octet-stream"
+        if media_type in INLINE_TYPES:
+            return FileResponse(
+                path, media_type=media_type, filename=doc.filename, content_disposition_type="inline"
+            )
         return FileResponse(
-            path, media_type=media_type, filename=doc.filename, content_disposition_type="inline"
+            path,
+            media_type="application/octet-stream",
+            filename=doc.filename,
+            content_disposition_type="attachment",
+            headers={"Content-Security-Policy": "sandbox"},
         )
 
     @app.post("/api/documents/{doc_id}/open")
@@ -367,7 +399,8 @@ def create_app(
         try:
             llm.check_key(update.provider, key)
         except llm.LlmError as exc:
-            return JSONResponse({"ok": False, "code": exc.code, "error": str(exc)}, status_code=400)
+            # The provider's message can quote the (masked) key; the UI only needs the code.
+            return JSONResponse({"ok": False, "code": exc.code, "error": exc.code}, status_code=400)
         secrets.set(update.provider, key)
         return {"ok": True}
 
