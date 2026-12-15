@@ -54,3 +54,8 @@ target-version = "py312"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP"]
+
+[tool.uv]
+# GitHub's macOS runner Python (and some system Pythons) cannot load SQLite extensions; sqlite-vec needs
+# them. uv's own Python builds can, so never fall back to a system interpreter.
+python-preference = "only-managed"
