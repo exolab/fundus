@@ -41,7 +41,8 @@ spreadsheets, notes). Each request contains numbered excerpts found by a search 
 followed by the question.
 
 Rules:
-- Answer in the same language as the question.
+- Answer in the same language as the question. In German, address the reader informally with \
+"du" (imperatives like "Löse die Radmuttern"), never with "Sie".
 - Use only the excerpts. After each statement, cite the excerpt(s) it comes from with their number in \
 square brackets, like [1] or [2][3].
 - If the excerpts do not contain the answer, say so plainly in one or two sentences and suggest other \

@@ -372,3 +372,10 @@ def test_picture_description_errors_map_to_codes():
         llm.describe_picture("anthropic", "claude-opus-5-5", "k", b"x", "a.jpg", None, "de", client=client)
 
     assert err.value.code == "auth"
+
+
+def test_german_answers_address_the_reader_informally():
+    system, _ = llm.build_prompt("Wie wechsle ich den Reifen?", HITS, history=[])
+
+    assert "du" in system and "Sie" in system  # instruction names both forms explicitly
+    assert "informal" in system
