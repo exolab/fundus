@@ -7,7 +7,7 @@ export interface Notice {
   tone: "info" | "warn" | "error";
   sticky?: boolean;
   /** A button in the message, e.g. undo. Using it closes the message. */
-  action?: { label: string; run: () => void };
+  action?: { label: string; hint?: string; run: () => void };
 }
 
 export function Notices({ notices, onDismiss }: { notices: Notice[]; onDismiss: (id: number) => void }) {
@@ -22,6 +22,7 @@ export function Notices({ notices, onDismiss }: { notices: Notice[]; onDismiss: 
             <button
               type="button"
               className="link-btn notice-action"
+              title={n.action.hint}
               onClick={() => {
                 onDismiss(n.id);
                 n.action?.run();

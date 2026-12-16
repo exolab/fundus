@@ -269,13 +269,9 @@ export function Sidebar(props: Props) {
           <Icon name="plus" size={18} />
           {t("sidebar.add")}
         </button>
-        <button type="button" className="link-btn add-folder" title={hint} onClick={() => folderInput.current?.click()}>
+        <button type="button" className="link-btn add-folder" title={t("sidebar.addFolder.hint")} onClick={() => folderInput.current?.click()}>
           <Icon name="folder" size={16} />
           {t("sidebar.addFolder")}
-        </button>
-        <button type="button" className="link-btn add-folder" onClick={() => void createFolder("")}>
-          <Icon name="folderPlus" size={16} />
-          {t("folder.new")}
         </button>
       </div>
       <input
@@ -301,9 +297,13 @@ export function Sidebar(props: Props) {
           if (items.length) onAdd(items);
         }}
       />
-      <h2 className={`sidebar-title${dropTarget === "" ? " is-drop-target" : ""}`} {...dropHandlers("")}>
-        {t("sidebar.title")}
-      </h2>
+      <div className={`sidebar-head${dropTarget === "" ? " is-drop-target" : ""}`} {...dropHandlers("")}>
+        <h2 className="sidebar-title">{t("sidebar.title")}</h2>
+        <button type="button" className="new-folder" title={t("folder.new.hint")} onClick={() => void createFolder("")}>
+          <Icon name="folderPlus" size={15} />
+          {t("folder.new")}
+        </button>
+      </div>
       {docs && docs.length === 0 && folders.length === 0 && <p className="sidebar-empty">{t("sidebar.empty")}</p>}
       <ul className="tree">
         <TreeContents node={tree} depth={0} ctx={ctx} />

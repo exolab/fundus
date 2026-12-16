@@ -7,8 +7,8 @@ import { Icon } from "./Icon";
 
 interface HistoryApi {
   conversations: (q: string) => Promise<ConversationSummary[]>;
-  deleteConversation: (id: number) => Promise<{ trash_id: number }>;
-  deleteAllConversations: () => Promise<{ trash_id: number | null }>;
+  deleteConversation: (id: number) => Promise<{ undo_id: number | null }>;
+  deleteAllConversations: () => Promise<{ undo_id: number | null }>;
 }
 
 interface Props {
@@ -17,7 +17,7 @@ interface Props {
   /** Changes when conversations were restored elsewhere. */
   revision?: number;
   /** After moving one conversation (its id and title) or all of them (null) to the trash. */
-  onDeleted?: (id: number | null, trashId: number | null, title: string | null) => void;
+  onDeleted?: (id: number | null, undoId: number | null, title: string | null) => void;
 }
 
 const SEARCH_DELAY_MS = 300;
@@ -60,9 +60,9 @@ export function HistoryView({ api, onOpen, revision, onDeleted }: Props) {
   const remove = async (c: ConversationSummary) => {
     setDeleteFailed(false);
     try {
-      const { trash_id } = await api.deleteConversation(c.id);
+      const { undo_id } = await api.deleteConversation(c.id);
       setList((l) => l?.filter((other) => other.id !== c.id) ?? l);
-      onDeleted?.(c.id, trash_id, c.title);
+      onDeleted?.(c.id, undo_id, c.title);
     } catch {
       setDeleteFailed(true);
     }
@@ -71,10 +71,10 @@ export function HistoryView({ api, onOpen, revision, onDeleted }: Props) {
   const removeAll = async () => {
     setDeleteFailed(false);
     try {
-      const { trash_id } = await api.deleteAllConversations();
+      const { undo_id } = await api.deleteAllConversations();
       setList([]);
       setQ("");
-      onDeleted?.(null, trash_id, null);
+      onDeleted?.(null, undo_id, null);
     } catch {
       setDeleteFailed(true);
     }

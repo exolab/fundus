@@ -136,6 +136,15 @@ describe("Sidebar tree", () => {
 });
 
 describe("Sidebar folders and trash", () => {
+  it("keeps adding a folder from the computer apart from creating one", () => {
+    setup([doc("a.pdf")]);
+    const add = screen.getByRole("button", { name: "Ganzen Ordner hinzufügen" });
+    expect(add).toHaveAttribute("title", expect.stringContaining("von deinem Computer"));
+    const heading = screen.getByRole("heading", { name: "Meine Dokumente" });
+    expect(heading.parentElement).toContainElement(screen.getByRole("button", { name: "Neuer Ordner" }));
+    expect(heading.parentElement).not.toContainElement(add);
+  });
+
   it("creates a folder at the top and lets you name it right away", async () => {
     const { props, view } = setup([doc("a.pdf")], { folders: ["Neuer Ordner"] });
     fireEvent.click(screen.getByRole("button", { name: "Neuer Ordner" }));
@@ -354,7 +363,7 @@ describe("Sidebar drag and drop", () => {
     fireEvent.dragStart(row("Bank"), { dataTransfer: dt });
     const header = screen.getByRole("heading", { name: "Meine Dokumente" });
     fireEvent.dragOver(header, { dataTransfer: dt });
-    expect(header).toHaveClass("is-drop-target");
+    expect(header.parentElement).toHaveClass("is-drop-target");
     fireEvent.drop(header, { dataTransfer: dt });
     await waitFor(() => expect(props.onMove).toHaveBeenCalledWith(expect.objectContaining({ type: "folder", path: "Haus/Bank" }), ""));
   });

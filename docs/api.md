@@ -54,10 +54,21 @@ interface Document {
   pictures_cost_usd: number | null;    // spent on describing this document's pictures (null = unknown price)
 }
 
+// Every change to the library is a step that survives a restart: delete, restore (from the trash),
+// move, rename, create (a folder), add (documents; undoing moves them to the trash). Things deleted
+// for good disappear from the steps.
+interface UndoResult {
+  kind: "delete" | "restore" | "move" | "rename" | "create" | "add";
+  name: string;            // its name now; "" = several things
+  folder: string;          // where it is now; "" = top level
+  count: number;
+  of: "documents" | "conversations";
+}
+
 interface TrashItem {      // one deletion, restored or deleted for good as a whole
   id: number;
-  kind: "document" | "folder" | "conversation" | "conversations";
-  name: string;            // "" for "conversations" (all of them at once)
+  kind: "document" | "documents" | "folder" | "conversation" | "conversations";
+  name: string;            // "" for "documents" (an undone upload) and "conversations" (all at once)
   folder: string;          // where it was; "" = top level
   deleted_at: string;      // ISO 8601
   documents: number;
@@ -105,13 +116,15 @@ not sent to the AI. Uploading a file that is in the trash restores it into the g
 |---|---|---|---|
 | GET | `/api/status` | – | `{ version: string, documents: number, chunks: number, busy: boolean, trash: number, pictures: PictureProgress }` (`trash` = items in the trash; `documents` and `chunks` do not count it; `busy` = documents queued/being read; poll every second while `busy` or `pictures.active`) |
 | GET | `/api/documents` | – | `Document[]`, newest first |
-| POST | `/api/documents` | multipart, field `files` (repeatable); optional field `paths` (repeatable, same order as `files`): the file's relative path inside a dropped folder, e.g. `Auto Unterlagen/Golf/Handbuch.pdf`; `.zip` and `.eml` files are unpacked | `{ results: UploadResult[] }`, see below |
+| POST | `/api/documents` | multipart, field `files` (repeatable); optional field `paths` (repeatable, same order as `files`): the file's relative path inside a dropped folder, e.g. `Auto Unterlagen/Golf/Handbuch.pdf`; `.zip` and `.eml` files are unpacked | `{ results: UploadResult[], undo_id: number \| null }`, see below. Requests with the same optional field `batch` are one step to undo |
 | GET | `/api/folders` | – | `string[]`: the full path of every folder, including empty ones |
-| POST | `/api/folders` | `{ path: string }` | `201 { path: string }` (folders above it are created too); `409 { error: "exists" }`; `400` without a usable name |
-| DELETE | `/api/folders` | `?path=Auto Unterlagen/Golf` | `{ trash_id: number, deleted: number }`: moves the folder with its subfolders and documents to the trash (`deleted` = documents); `404` if there is no such folder |
-| PATCH | `/api/documents/{id}` | `{ folder: string }` ("" = top level) | `Document`: the document moved to that folder |
-| POST | `/api/folders/move` | `{ path: string, to: string }` (`to` = the folder's new full path; renaming = same parent, new name) | `{ moved: number }`; `400` when `to` is inside `path` or either is empty. Moving into an existing folder merges them |
-| DELETE | `/api/documents/{id}` | – | `{ trash_id: number }`: moves the document to the trash |
+| POST | `/api/folders` | `{ path: string }` | `201 { path: string, undo_id: number }` (folders above it are created too); `409 { error: "exists" }`; `400` without a usable name |
+| DELETE | `/api/folders` | `?path=Auto Unterlagen/Golf` | `{ trash_id: number, undo_id: number, deleted: number }`: moves the folder with its subfolders and documents to the trash (`deleted` = documents); `404` if there is no such folder |
+| PATCH | `/api/documents/{id}` | `{ folder: string }` ("" = top level) | `Document & { undo_id: number \| null }`: the document moved to that folder (`null` if it was there already) |
+| POST | `/api/folders/move` | `{ path: string, to: string }` (`to` = the folder's new full path; renaming = same parent, new name) | `{ moved: number, undo_id: number \| null }`; `400` when `to` is inside `path` or either is empty. Moving into an existing folder merges them |
+| DELETE | `/api/documents/{id}` | – | `{ trash_id: number, undo_id: number }`: moves the document to the trash |
+| POST | `/api/undo` | `{ id?: number }` (an `undo_id`; omit for the latest change) | `UndoResult`; `404` when there is nothing (left) to undo |
+| POST | `/api/redo` | – | `UndoResult`: repeats what was undone last; `404` when there is nothing to redo (a new change ends redo) |
 | GET | `/api/trash` | – | `TrashItem[]`, newest first |
 | POST | `/api/trash/{id}/restore` | – | `204`: everything deleted together goes back to where it was; missing folders are created again |
 | DELETE | `/api/trash/{id}` | – | `204`: deletes this item for good, with the stored files |
@@ -128,8 +141,8 @@ not sent to the AI. Uploading a file that is in the trash restores it into the g
 | POST | `/api/ask` | `{ question: string, conversation_id?: number }` (omit the id to start a new conversation; the server keeps the history) | `text/event-stream`, see below |
 | GET | `/api/conversations` | `?q=<text>&limit=50` | `{ conversations: ConversationSummary[] }`: newest first; with `q`, best matches first |
 | GET | `/api/conversations/{id}` | – | `Conversation` |
-| DELETE | `/api/conversations/{id}` | – | `{ trash_id: number }`: moves the conversation to the trash |
-| DELETE | `/api/conversations` | – | `{ trash_id: number \| null }`: moves all of them to the trash as one item (`null` if there were none) |
+| DELETE | `/api/conversations/{id}` | – | `{ trash_id: number, undo_id: number }`: moves the conversation to the trash |
+| DELETE | `/api/conversations` | – | `{ trash_id: number \| null, undo_id: number \| null }`: moves all of them to the trash as one item (`null` if there were none) |
 | POST | `/api/conversations/{id}/export` | `{ message?: number, language?: "de" \| "en" }` (index of an assistant message in `messages`, omit for the whole conversation; `language` = the UI's current language for headings) | `{ filename: string, path: string }`: a PDF saved to the user's Downloads folder and opened in the default PDF viewer |
 | GET | `/api/costs` | – | `Costs` |
 | GET | `/api/pictures/estimate` | `?ids=1,2,3` | `{ pictures: number, cost_usd: number \| null, model: string, provider: string \| null }` (`cost_usd` null when the price is unknown) |

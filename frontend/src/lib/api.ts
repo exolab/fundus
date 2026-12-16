@@ -15,6 +15,7 @@ import type {
   TrashItem,
   UploadResult,
 } from "./types";
+import type { Travelled } from "./undo";
 
 export class ApiError extends Error {
   constructor(
@@ -28,6 +29,11 @@ export class ApiError extends Error {
 }
 
 export type Api = ReturnType<typeof createApi>;
+
+/** Changes name the step that takes them back; null = nothing changed. */
+interface Undoable {
+  undo_id: number | null;
+}
 
 export function createApi(token: string, fetchFn: typeof fetch, onUnauthorized: () => void) {
   async function send(path: string, init: RequestInit = {}): Promise<Response> {
@@ -74,19 +80,20 @@ export function createApi(token: string, fetchFn: typeof fetch, onUnauthorized: 
     status: () => json<AppStatus>("/api/status"),
     documents: () => json<Doc[]>("/api/documents"),
     /** Uploads files; `paths` (same order) are their relative paths inside a dropped folder. */
-    upload(files: File[], paths?: string[]) {
+    upload(files: File[], paths?: string[], batch?: string) {
       const form = new FormData();
       for (const f of files) form.append("files", f, f.name);
       for (const p of paths ?? []) form.append("paths", p);
+      if (batch) form.append("batch", batch); // requests of one upload are undone together
       return json<{ results: UploadResult[] }>("/api/documents", { method: "POST", body: form });
     },
-    moveDocument: (id: number, folder: string) => json<Doc>(`/api/documents/${id}`, jsonBody("PATCH", { folder })),
-    moveFolder: (path: string, to: string) => json<{ moved: number }>("/api/folders/move", jsonBody("POST", { path, to })),
+    moveDocument: (id: number, folder: string) => json<Doc & Undoable>(`/api/documents/${id}`, jsonBody("PATCH", { folder })),
+    moveFolder: (path: string, to: string) => json<{ moved: number } & Undoable>("/api/folders/move", jsonBody("POST", { path, to })),
     folders: () => json<string[]>("/api/folders"),
     createFolder: (path: string) => json<{ path: string }>("/api/folders", jsonBody("POST", { path })),
-    /** Deleting moves things to the trash; `trash_id` is what restoreTrash needs to undo it. */
+    /** Deleting moves things to the trash. */
     deleteFolder: (path: string) =>
-      json<{ trash_id: number; deleted: number }>(`/api/folders?path=${encodeURIComponent(path)}`, { method: "DELETE" }),
+      json<{ deleted: number } & Undoable>(`/api/folders?path=${encodeURIComponent(path)}`, { method: "DELETE" }),
     costs: () => json<Costs>("/api/costs"),
     /** Saves a conversation (or one answer, by message index) as PDF with headings in `language`. */
     exportConversation: (id: number, message: number | null, language: Lang) =>
@@ -95,7 +102,10 @@ export function createApi(token: string, fetchFn: typeof fetch, onUnauthorized: 
         jsonBody("POST", message == null ? { language } : { message, language }),
       ),
     retryDocument: (id: number) => json<Doc>(`/api/documents/${id}/retry`, { method: "POST" }),
-    deleteDocument: (id: number) => json<{ trash_id: number }>(`/api/documents/${id}`, { method: "DELETE" }),
+    deleteDocument: (id: number) => json<Undoable>(`/api/documents/${id}`, { method: "DELETE" }),
+    /** Takes back one particular change or the latest one; 404 when there is nothing to undo. */
+    undo: (id?: number) => json<Travelled>("/api/undo", jsonBody("POST", id === undefined ? {} : { id })),
+    redo: () => json<Travelled>("/api/redo", { method: "POST" }),
     trash: () => json<TrashItem[]>("/api/trash"),
     restoreTrash: (id: number) => json<void>(`/api/trash/${id}/restore`, { method: "POST" }),
     deleteTrash: (id: number) => json<void>(`/api/trash/${id}`, { method: "DELETE" }),
@@ -122,8 +132,8 @@ export function createApi(token: string, fetchFn: typeof fetch, onUnauthorized: 
         `/api/conversations?${q.trim() ? `q=${encodeURIComponent(q.trim())}&` : ""}limit=50`,
       ).then((r) => r.conversations),
     conversation: (id: number) => json<Conversation>(`/api/conversations/${id}`),
-    deleteConversation: (id: number) => json<{ trash_id: number }>(`/api/conversations/${id}`, { method: "DELETE" }),
-    deleteAllConversations: () => json<{ trash_id: number | null }>("/api/conversations", { method: "DELETE" }),
+    deleteConversation: (id: number) => json<Undoable>(`/api/conversations/${id}`, { method: "DELETE" }),
+    deleteAllConversations: () => json<Undoable>("/api/conversations", { method: "DELETE" }),
     pictureEstimate: (ids: number[]) => json<PictureEstimate>(`/api/pictures/estimate?ids=${ids.join(",")}`),
     describePictures: (ids: number[]) => json<{ queued: number }>("/api/pictures/describe", jsonBody("POST", { ids })),
     skipPictures: (ids: number[]) => json<void>("/api/pictures/skip", jsonBody("POST", { ids })),

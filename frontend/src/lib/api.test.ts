@@ -170,13 +170,27 @@ describe("createApi — folders and trash", () => {
     await api.restoreTrash(5);
     await api.deleteTrash(5);
     await api.emptyTrash();
+    await api.undo();
+    await api.undo(9);
+    await api.redo();
     expect(fetchFn.mock.calls.map((c) => {
       const [url, init] = c as unknown as [string, RequestInit];
       return `${init.method ?? "GET"} ${url}`;
     })).toEqual([
       "GET /api/folders", "POST /api/folders", "DELETE /api/documents/4", "GET /api/trash",
       "POST /api/trash/5/restore", "DELETE /api/trash/5", "DELETE /api/trash",
+      "POST /api/undo", "POST /api/undo", "POST /api/redo",
     ]);
+  });
+});
+
+describe("createApi — uploads", () => {
+  it("marks requests that belong to one upload, so they are undone together", async () => {
+    const fetchFn = mockFetch(200, { results: [] });
+    const api = createApi("t", fetchFn as unknown as typeof fetch, () => {});
+    await api.upload([new File(["x"], "a.txt")], ["a.txt"], "batch-1");
+    const [, init] = fetchFn.mock.calls[0] as unknown as [string, RequestInit];
+    expect((init.body as FormData).get("batch")).toBe("batch-1");
   });
 });
 

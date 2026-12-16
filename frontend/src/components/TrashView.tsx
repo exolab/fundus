@@ -21,8 +21,10 @@ interface Props {
   onChanged: () => void;
 }
 
-const itemName = (item: TrashItem, t: T) =>
-  item.kind === "conversations" ? plural(t, "trash.conversations", item.conversations) : item.name;
+function itemName(item: TrashItem, t: T): string {
+  if (item.kind === "conversations") return plural(t, "trash.conversations", item.conversations);
+  return item.kind === "documents" ? plural(t, "folder.docs", item.documents) : item.name;
+}
 
 export function TrashView({ api, revision, onChanged }: Props) {
   const t = useT();
@@ -86,8 +88,8 @@ export function TrashView({ api, revision, onChanged }: Props) {
             const name = itemName(item, t);
             return (
               <li key={item.id} className="trash-item">
-                {item.kind === "folder" || item.file_kind ? (
-                  <KindIcon kind={item.file_kind ?? "folder"} />
+                {item.documents > 0 || item.kind === "folder" ? (
+                  <KindIcon kind={item.kind === "folder" ? "folder" : (item.file_kind ?? "text")} />
                 ) : (
                   <Icon name="ask" size={19} />
                 )}

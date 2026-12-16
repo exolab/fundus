@@ -105,19 +105,23 @@ OS. (Start with *For developers* below.)
 
 ### Use it
 
-1. **Add documents**: click *Add documents* / *Add folder* or drag files and folders into
+1. **Add documents**: click *Add documents* / *Add a whole folder* or drag files and folders into
    the window. A zip or e-mail adds every document inside it. Each file shows its progress
    while it is read; scans and photos take longer (text recognition).
-   *New folder* creates your own folders; drop files onto a folder to add them there.
+   *New folder*, next to *My documents*, creates an empty folder to sort them into; drop
+   files onto a folder to add them there.
 2. **Search**: type words or a question and press Enter. Click a result to see the page.
 3. **Ask** (optional): open *Settings*, choose Claude or ChatGPT and paste an API key from
    console.anthropic.com or platform.openai.com. Questions are billed by the provider to
    that key (typically 2–5 cents per question with Claude Opus 5.5; *thorough* answers read
    more passages and cost about twice as much). *History* reopens earlier conversations;
    *Save as PDF* keeps an answer with its sources.
-4. **Delete**: deleted documents, folders and conversations go to the *Trash*; *Undo* brings
-   them back right away, *Restore* later. Fundus's copies stay on your computer until you
-   empty the trash. Your original files are never touched.
+4. **Delete**: deleted documents, folders and conversations go to the *Trash*, from where you
+   can restore them. Fundus's copies stay on your computer until you empty the trash. Your
+   original files are never touched.
+5. **Undo**: Cmd-Z (Windows: Ctrl-Z) takes back the last change — deleting, moving, renaming,
+   creating a folder, adding documents — and, pressed again, the ones before it, even after a
+   restart. Shift-Cmd-Z (Ctrl-Y) redoes. Only emptying the trash is final.
 
 Data lives in `~/Library/Application Support/Fundus` (Mac) or
 `%LOCALAPPDATA%\Fundus` (Windows): copies of the documents, the search index and a

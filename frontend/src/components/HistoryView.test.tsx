@@ -10,8 +10,8 @@ const conv = (id: number, title: string): ConversationSummary => ({
 function setup(list: ConversationSummary[]) {
   const api = {
     conversations: vi.fn(async (q: string) => (q ? list.filter((c) => c.title.includes(q)) : list)),
-    deleteConversation: vi.fn(async () => ({ trash_id: 7 })),
-    deleteAllConversations: vi.fn(async () => ({ trash_id: 8 })),
+    deleteConversation: vi.fn(async () => ({ trash_id: 1, undo_id: 7 })),
+    deleteAllConversations: vi.fn(async () => ({ trash_id: 2, undo_id: 8 })),
   };
   const onOpen = vi.fn();
   const onDeleted = vi.fn();

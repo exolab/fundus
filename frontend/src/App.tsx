@@ -31,6 +31,7 @@ import { plural, resolveLanguage } from "./lib/i18n";
 import { describingIds, finishNotice, needsFastPolling, startRun, trackRun, type PictureRun } from "./lib/pictureProgress";
 import { readSSE } from "./lib/sse";
 import { initToken } from "./lib/token";
+import { isTextField, shortcutLabel, travelMessage, undoShortcut, type Direction } from "./lib/undo";
 import { summarizeUpload } from "./lib/upload";
 import type { AppStatus, AskErrorCode, ChatTurn, Doc, Hit, Settings, Source, UploadResult, Usage } from "./lib/types";
 
@@ -232,6 +233,7 @@ function Workspace({
             : t("upload.uploading", { n: total });
       const progress = notify(progressText(0), "info", true);
       const results: UploadResult[] = [];
+      const upload = `${Date.now()}-${Math.random()}`; // all batches together are one step to undo
       let done = 0;
       let failed = false;
       try {
@@ -240,6 +242,7 @@ function Workspace({
             const r = await api.upload(
               batch.map((i) => i.file),
               batch.map((i) => i.path),
+              upload,
             );
             results.push(...r.results);
           } catch (e) {
@@ -271,41 +274,68 @@ function Workspace({
     undoNotice.current = null;
   }, [dismiss]);
 
-  /** "… liegt jetzt im Papierkorb. [Rückgängig]" — name null = all conversations. */
+  // Both messages offer the way back, so each needs the other function: hence the ref.
+  const travel = useRef<(direction: Direction, undoId?: number) => Promise<void>>(async () => {});
+
+  /** Shows a message about a change with a button that takes it back. */
   const offerUndo = useCallback(
-    (trashId: number, name: string | null) => {
-      setTrashRevision((r) => r + 1);
+    (text: string, undoId: number | null) => {
       clearUndo();
-      const undo = async () => {
-        try {
-          await api.restoreTrash(trashId);
-          undoNotice.current = notify(name === null ? t("undo.done.conversations") : t("undo.done", { name }), "info");
-        } catch {
-          notify(t("undo.failed"), "error");
-        } finally {
-          setTrashRevision((r) => r + 1);
-          refresh.current();
-        }
-      };
-      const text = name === null ? t("undo.deleted.conversations") : t("undo.deleted", { name });
-      undoNotice.current = notify(text, "info", false, { label: t("undo"), run: () => void undo() });
+      setTrashRevision((r) => r + 1);
+      const action = undoId === null ? undefined : { label: t("undo"), hint: shortcutLabel("undo", t), run: () => void travel.current("undo", undoId) };
+      undoNotice.current = notify(text, "info", false, action);
     },
-    [api, notify, clearUndo, t],
+    [notify, clearUndo, t],
   );
+
+  travel.current = async (direction, undoId) => {
+    try {
+      const step = direction === "undo" ? await api.undo(undoId) : await api.redo();
+      const back: Direction = direction === "undo" ? "redo" : "undo";
+      clearUndo();
+      undoNotice.current = notify(travelMessage(step, direction, t), "info", false, {
+        label: t(back),
+        hint: shortcutLabel(back, t),
+        run: () => void travel.current(back),
+      });
+      const now = await api.documents();
+      setDocs(now);
+      const shown = new Set(now.map((d) => d.id));
+      forgetDocuments(new Set((docs ?? []).map((d) => d.id).filter((id) => !shown.has(id))));
+    } catch (e) {
+      const nothingLeft = e instanceof ApiError && e.status === 404;
+      if (nothingLeft && undoId === undefined) return; // the shortcut with an empty list
+      if (!(e instanceof ApiError && e.status === 401)) notify(t("undo.failed"), "error");
+    } finally {
+      setTrashRevision((r) => r + 1);
+      refresh.current();
+    }
+  };
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const direction = undoShortcut(e);
+      if (!direction || isTextField(e.target) || document.querySelector('[role="dialog"]')) return;
+      e.preventDefault();
+      if (!e.repeat) void travel.current(direction);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
 
   const removeDoc = useCallback(
     async (doc: Doc) => {
       try {
-        const { trash_id } = await api.deleteDocument(doc.id);
+        const { undo_id } = await api.deleteDocument(doc.id);
         forgetDocuments(new Set([doc.id]));
-        offerUndo(trash_id, doc.filename);
+        offerUndo(t("undo.deleted", { name: doc.filename }), undo_id);
       } catch {
         notify(t("doc.remove.failed", { name: doc.filename }), "error");
       } finally {
         refresh.current();
       }
     },
-    [api, notify, forgetDocuments, t],
+    [api, notify, forgetDocuments, offerUndo, t],
   );
 
   const retryDoc = useCallback(
@@ -324,25 +354,27 @@ function Workspace({
   const removeFolder = useCallback(
     async (folder: FolderNode) => {
       try {
-        const { trash_id } = await api.deleteFolder(folder.path);
+        const { undo_id } = await api.deleteFolder(folder.path);
         forgetDocuments(new Set(folder.all.map((d) => d.id)));
-        offerUndo(trash_id, folder.name);
+        offerUndo(t("undo.deleted", { name: folder.name }), undo_id);
       } catch {
         notify(t("folder.remove.failed", { name: folder.name }), "error");
       } finally {
         refresh.current();
       }
     },
-    [api, notify, forgetDocuments, t],
+    [api, notify, forgetDocuments, offerUndo, t],
   );
 
   const moveItem = useCallback(
     async (item: DragItem, destination: string) => {
       try {
-        if (item.type === "doc") await api.moveDocument(item.id, destination);
-        else await api.moveFolder(item.path, folderMoveTarget(item.path, destination));
+        const { undo_id } =
+          item.type === "doc"
+            ? await api.moveDocument(item.id, destination)
+            : await api.moveFolder(item.path, folderMoveTarget(item.path, destination));
         const target = destination.slice(destination.lastIndexOf("/") + 1);
-        notify(destination ? t("move.done", { name: item.name, target }) : t("move.done.top", { name: item.name }), "info");
+        offerUndo(destination ? t("move.done", { name: item.name, target }) : t("move.done.top", { name: item.name }), undo_id);
       } catch (e) {
         if (!(e instanceof ApiError && e.status === 401)) notify(t("move.failed", { name: item.name }), "error");
         throw e;
@@ -350,13 +382,14 @@ function Workspace({
         refresh.current();
       }
     },
-    [api, notify, t],
+    [api, notify, offerUndo, t],
   );
 
   const renameFolder = useCallback(
     async (folder: FolderNode, name: string) => {
       try {
         await api.moveFolder(folder.path, renameTarget(folder.path, name));
+        clearUndo(); // Cmd-Z now means this change
       } catch (e) {
         if (!(e instanceof ApiError && e.status === 401)) notify(t("rename.failed"), "error");
         throw e;
@@ -364,13 +397,14 @@ function Workspace({
         refresh.current();
       }
     },
-    [api, notify, t],
+    [api, notify, clearUndo, t],
   );
 
   const createFolder = useCallback(
     async (path: string) => {
       try {
         await api.createFolder(path);
+        clearUndo(); // Cmd-Z now means this change
         setFolders((f) => [...f, path]);
       } catch (e) {
         if (!(e instanceof ApiError && e.status === 401)) notify(t("folder.new.failed"), "error");
@@ -379,7 +413,7 @@ function Workspace({
         refresh.current();
       }
     },
-    [api, notify, t],
+    [api, notify, clearUndo, t],
   );
 
   const openDoc = useCallback((doc: Doc) => {
@@ -637,10 +671,10 @@ function Workspace({
         api={api}
         onOpen={openConversation}
         revision={trashRevision}
-        onDeleted={(id, trashId, title) => {
+        onDeleted={(id, undoId, title) => {
           // The open conversation is gone: start fresh instead of asking into a deleted one.
           if (id === null || id === conversationId) resetConversation();
-          if (trashId !== null) offerUndo(trashId, title);
+          offerUndo(title === null ? t("undo.deleted.allConversations") : t("undo.deleted", { name: title }), undoId);
           refresh.current();
         }}
       />

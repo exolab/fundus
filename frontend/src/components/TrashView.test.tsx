@@ -40,6 +40,11 @@ describe("TrashView", () => {
     expect(screen.getByText("5 Gespräche")).toBeInTheDocument();
   });
 
+  it("names an undone upload by its number of documents", async () => {
+    setup([item(1, "", { kind: "documents", file_kind: null, documents: 3 })]);
+    expect(await screen.findByRole("button", { name: "„3 Dokumente“ wiederherstellen" })).toBeInTheDocument();
+  });
+
   it("puts an item back", async () => {
     const { api, onChanged } = setup([item(1, "Golf.pdf")]);
     fireEvent.click(await screen.findByRole("button", { name: "„Golf.pdf“ wiederherstellen" }));

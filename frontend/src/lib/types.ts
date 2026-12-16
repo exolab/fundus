@@ -65,8 +65,8 @@ export type Source = Hit & { n: number };
 /** One deletion: everything that was deleted together and can be restored together. */
 export interface TrashItem {
   id: number;
-  kind: "document" | "folder" | "conversation" | "conversations";
-  /** Empty for "conversations" (all of them at once). */
+  kind: "document" | "documents" | "folder" | "conversation" | "conversations";
+  /** Empty for "documents" (an undone upload) and "conversations" (all of them at once). */
   name: string;
   /** Where it was; "" = top level. */
   folder: string;
