@@ -11,6 +11,9 @@ from pathlib import Path
 import numpy as np
 import sqlite_vec
 
+from .trash import SCHEMA as FOLDERS_AND_TRASH_SCHEMA
+from .trash import FoldersAndTrash
+
 RRF_K = 60
 CANDIDATES = 50
 TITLE_CHARS = 60
@@ -56,6 +59,7 @@ class Document:
     pictures_error: str | None = None
     pictures_cost_usd: float | None = None
     error_detail: str | None = None
+    trash_id: int | None = None
 
     PUBLIC = (
         "id", "filename", "kind", "size", "pages", "status", "progress", "error", "chunks", "added_at",
@@ -159,7 +163,8 @@ create table if not exists picture_descriptions (
 
 DOC_COLUMNS = (
     "id, filename, kind, size, pages, status, progress, error, chunk_count, added_at, sha256, stored_name, "
-    "folder, pictures, pictures_status, pictures_done, pictures_error, pictures_cost_usd, error_detail"
+    "folder, pictures, pictures_status, pictures_done, pictures_error, pictures_cost_usd, "
+    "error_detail, trash_id"
 )
 
 # Columns added after the first release: (table, column, definition). Existing libraries get them on open.
@@ -173,6 +178,8 @@ MIGRATIONS = [
     ("chunks", "origin", "text not null default 'text'"),
     ("documents", "attempts", "integer not null default 0"),
     ("documents", "error_detail", "text"),
+    ("documents", "trash_id", "integer"),
+    ("conversations", "trash_id", "integer"),
 ]
 # A document that was being read when the app died this many times is given up instead of retried.
 MAX_ATTEMPTS = 2
@@ -216,7 +223,7 @@ def make_snippet(text: str, terms: list[str], width: int = 300) -> str:
     return ("…" if start > 0 else "") + text[start:end].strip() + ("…" if end < len(text) else "")
 
 
-class Library:
+class Library(FoldersAndTrash):
     def __init__(self, db_path: Path, embedder_name: str, dim: int):
         self.db_path = db_path
         self.embedder_name = embedder_name
@@ -226,7 +233,7 @@ class Library:
         self._connections_lock = threading.Lock()
         self._write_lock = threading.Lock()
         db = self._db()
-        db.executescript(SCHEMA)
+        db.executescript(SCHEMA + FOLDERS_AND_TRASH_SCHEMA)
         self._migrate()
         self._ensure_vector_index()
 
@@ -263,6 +270,7 @@ class Library:
                 if column not in existing:
                     db.execute(f"alter table {table} add column {column} {definition}")
             self._recheck_damaged_once(db)
+            self._adopt_folders(db)
 
     @staticmethod
     def _recheck_damaged_once(db):
@@ -339,39 +347,8 @@ class Library:
                     datetime.now(UTC).isoformat(timespec="seconds"), folder,
                 ),
             )  # fmt: skip
+            self._ensure_folder(db, folder)
         return self.get_document(cur.lastrowid)
-
-    def move_document(self, doc_id: int, folder: str) -> bool:
-        db = self._db()
-        with self._write_lock, db:
-            return db.execute("update documents set folder = ? where id = ?", (folder, doc_id)).rowcount > 0
-
-    def move_folder(self, source: str, target: str) -> int:
-        """Move or rename a folder: `target` is its new full path; subfolders come along."""
-        if target == source:
-            return 0
-        if target.startswith(source + "/"):
-            raise ValueError("a folder cannot move into itself")
-        escaped = source.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-        db = self._db()
-        with self._write_lock, db:
-            return db.execute(
-                "update documents set folder = ? || substr(folder, ?) "
-                "where folder = ? or folder like ? escape '\\'",
-                (target, len(source) + 1, source, f"{escaped}/%"),
-            ).rowcount
-
-    def documents_in_folder(self, folder: str) -> list[Document]:
-        escaped = folder.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-        rows = (
-            self._db()
-            .execute(
-                f"select {DOC_COLUMNS} from documents where folder = ? or folder like ? escape '\\'",
-                (folder, f"{escaped}/%"),
-            )
-            .fetchall()
-        )
-        return [self._document(r) for r in rows]
 
     def get_document(self, doc_id: int) -> Document | None:
         row = self._db().execute(f"select {DOC_COLUMNS} from documents where id = ?", (doc_id,)).fetchone()
@@ -384,13 +361,20 @@ class Library:
         return self._document(row)
 
     def list_documents(self) -> list[Document]:
-        rows = self._db().execute(f"select {DOC_COLUMNS} from documents order by id desc").fetchall()
+        rows = (
+            self._db()
+            .execute(f"select {DOC_COLUMNS} from documents where trash_id is null order by id desc")
+            .fetchall()
+        )
         return [self._document(r) for r in rows]
 
     def next_queued(self) -> Document | None:
         row = (
             self._db()
-            .execute(f"select {DOC_COLUMNS} from documents where status = 'queued' order by id limit 1")
+            .execute(
+                f"select {DOC_COLUMNS} from documents "
+                "where status = 'queued' and trash_id is null order by id limit 1"
+            )
             .fetchone()
         )
         return self._document(row)
@@ -528,12 +512,12 @@ class Library:
 
     def stats(self) -> dict:
         db = self._db()
-        documents = db.execute("select count(*) from documents").fetchone()[0]
-        chunks = db.execute("select count(*) from chunks").fetchone()[0]
-        busy = db.execute(
-            "select exists(select 1 from documents where status in ('queued', 'processing'))"
-        ).fetchone()[0]
-        return {"documents": documents, "chunks": chunks, "busy": bool(busy)}
+        documents, chunks, busy = db.execute(
+            "select count(*), coalesce(sum(chunk_count), 0), "
+            "coalesce(max(status in ('queued', 'processing')), 0) from documents where trash_id is null"
+        ).fetchone()
+        trash = db.execute("select count(*) from trash").fetchone()[0]
+        return {"documents": documents, "chunks": chunks, "busy": bool(busy), "trash": trash}
 
     # -- picture descriptions ------------------------------------------------------------------------
 
@@ -554,7 +538,7 @@ class Library:
         marks = ",".join("?" * len(ids)) or "null"
         return self._update_pictures(
             "update documents set pictures_status = 'queued', pictures_error = null "
-            f"where id in ({marks}) and pictures > 0 and pictures_done < pictures "
+            f"where id in ({marks}) and trash_id is null and pictures > 0 and pictures_done < pictures "
             "and pictures_status not in ('processing', 'queued')",
             ids,
         )
@@ -572,14 +556,16 @@ class Library:
         db = self._db()
         documents, done, total = db.execute(
             "select count(*), coalesce(sum(pictures_done), 0), coalesce(sum(pictures), 0) from documents "
-            "where pictures_status in ('queued', 'processing')"
+            "where trash_id is null and pictures_status in ('queued', 'processing')"
         ).fetchone()
         current = db.execute(
-            "select filename from documents where pictures_status = 'processing' order by id limit 1"
+            "select filename from documents where trash_id is null and pictures_status = 'processing' "
+            "order by id limit 1"
         ).fetchone()
         cost = db.execute(
             "select coalesce(sum(cost_usd), 0) from usage where purpose = 'picture' and document_id in "
-            "(select id from documents where pictures_status in ('queued', 'processing'))"
+            "(select id from documents where trash_id is null "
+            "and pictures_status in ('queued', 'processing'))"
         ).fetchone()[0]
         return {
             "active": documents > 0,
@@ -594,7 +580,8 @@ class Library:
         row = (
             self._db()
             .execute(
-                f"select {DOC_COLUMNS} from documents where pictures_status = 'queued' order by id limit 1"
+                f"select {DOC_COLUMNS} from documents where trash_id is null "
+                "and pictures_status = 'queued' order by id limit 1"
             )
             .fetchone()
         )
@@ -740,7 +727,8 @@ class Library:
             row = None
             if conversation_id is not None:
                 row = db.execute(
-                    "select id, title from conversations where id = ?", (conversation_id,)
+                    "select id, title from conversations where id = ? and trash_id is null",
+                    (conversation_id,),
                 ).fetchone()
             if row is None:
                 title = self._title(question)
@@ -786,7 +774,10 @@ class Library:
 
     def get_conversation(self, conversation_id: int) -> dict | None:
         db = self._db()
-        row = db.execute("select * from conversations where id = ?", (conversation_id,)).fetchone()
+        row = db.execute(
+            "select id, title, created_at, updated_at from conversations where id = ? and trash_id is null",
+            (conversation_id,),
+        ).fetchone()
         if row is None:
             return None
         messages = [
@@ -837,26 +828,39 @@ class Library:
         ids = [
             r[0]
             for r in self._db().execute(
-                "select id from conversations order by updated_at desc, id desc limit ?", (limit,)
+                "select id from conversations where trash_id is null "
+                "order by updated_at desc, id desc limit ?",
+                (limit,),
             )
         ]
         return self._summaries(ids)
 
+    def _not_trashed(self, ids_in_use: str, trashable: str) -> str:
+        """Extra search condition that keeps the trash out of the candidates; empty while nothing is in it."""
+        exists = f"select 1 from {trashable} where trash_id is not null limit 1"
+        return f" and rowid in ({ids_in_use})" if self._db().execute(exists).fetchone() else ""
+
     def search_conversations(self, query: str, query_vector: np.ndarray, limit: int = 50) -> list[dict]:
         db = self._db()
+        in_use = self._not_trashed(
+            "select m.id from messages m join conversations c on c.id = m.conversation_id "
+            "where c.trash_id is null",
+            "conversations",
+        )
         terms = query_terms(query)
         scores: dict[int, float] = {}
         if terms:
             stems = list(dict.fromkeys(search_stem(t) for t in terms))
             rows = db.execute(
-                "select rowid from messages_fts where messages_fts match ? "
+                f"select rowid from messages_fts where messages_fts match ?{in_use} "
                 "order by bm25(messages_fts) limit ?",
                 (" OR ".join(f'"{t}"' for t in stems), CANDIDATES),
             ).fetchall()
             for rank, row in enumerate(rows):
                 scores[row[0]] = scores.get(row[0], 0) + 1 / (RRF_K + rank)
         rows = db.execute(
-            "select rowid, distance from vec_messages where embedding match ? and k = ? order by distance",
+            f"select rowid, distance from vec_messages where embedding match ? and k = ?{in_use} "
+            "order by distance",
             (sqlite_vec.serialize_float32(np.asarray(query_vector, dtype=np.float32)), CANDIDATES),
         ).fetchall()
         if rows:
@@ -889,14 +893,6 @@ class Library:
             self._delete_message_index(db, "conversation_id = ?", (conversation_id,))
             db.execute("delete from messages where conversation_id = ?", (conversation_id,))
             return db.execute("delete from conversations where id = ?", (conversation_id,)).rowcount > 0
-
-    def delete_all_conversations(self):
-        db = self._db()
-        with self._write_lock, db:
-            db.execute("delete from messages_fts")
-            db.execute("delete from vec_messages")
-            db.execute("delete from messages")
-            db.execute("delete from conversations")
 
     def reembed_messages(self, embedder) -> int:
         """Embed messages that have no vector yet (e.g. after the embedding model changed)."""
@@ -931,19 +927,25 @@ class Library:
         db = self._db()
         terms = query_terms(query)
         ranked: dict[int, float] = {}
+        in_use = self._not_trashed(
+            "select c.id from chunks c join documents d on d.id = c.document_id where d.trash_id is null",
+            "documents",
+        )
 
         if terms:
             stems = list(dict.fromkeys(search_stem(t) for t in terms))
             fts_query = " OR ".join(f'"{t}"' for t in stems)
             rows = db.execute(
-                "select rowid from chunks_fts where chunks_fts match ? order by bm25(chunks_fts) limit ?",
+                f"select rowid from chunks_fts where chunks_fts match ?{in_use} "
+                "order by bm25(chunks_fts) limit ?",
                 (fts_query, CANDIDATES),
             ).fetchall()
             for rank, row in enumerate(rows):
                 ranked[row[0]] = ranked.get(row[0], 0) + 1 / (RRF_K + rank)
 
         rows = db.execute(
-            "select rowid, distance from vec_chunks where embedding match ? and k = ? order by distance",
+            f"select rowid, distance from vec_chunks where embedding match ? and k = ?{in_use} "
+            "order by distance",
             (sqlite_vec.serialize_float32(np.asarray(query_vector, dtype=np.float32)), CANDIDATES),
         ).fetchall()
         if rows and vector_margin is not None:

@@ -93,11 +93,11 @@ def test_deleting_conversations(library, embedder):
     keep, _ = save(library, embedder, "Öl?", "5W-30.")
     drop, _ = save(library, embedder, "Reifen?", "Radmuttern lösen.")
 
-    library.delete_conversation(drop)
+    library.trash_conversation(drop)
 
     assert library.get_conversation(drop) is None
     assert library.search_conversations("Radmuttern", embedder.embed_query("Radmuttern"), limit=5) == []
-    library.delete_all_conversations()
+    library.trash_all_conversations()
     assert library.list_conversations(limit=5) == []
     assert library.get_conversation(keep) is None
 

@@ -158,7 +158,7 @@ def test_delete_removes_document(client, ingestor, make_pdf):
         0
     ]
 
-    assert client.delete(f"/api/documents/{doc['document']['id']}").status_code == 204
+    assert client.delete(f"/api/documents/{doc['document']['id']}").status_code == 200
     assert client.get("/api/documents").json() == []
     assert client.delete("/api/documents/999").status_code == 404
 
@@ -456,7 +456,7 @@ def test_delete_folder_removes_its_documents_and_subfolders(client):
 
     response = client.delete("/api/folders", params={"path": "Auto"})
 
-    assert response.json() == {"deleted": 2}
+    assert response.json()["deleted"] == 2
     assert folders_of(client) == {"c.txt": "Autos"}
 
 
@@ -535,9 +535,9 @@ def test_conversations_can_be_listed_searched_opened_and_deleted(client, secrets
     assert [c["id"] for c in found] == [tire]
     assert client.get("/api/conversations/999").status_code == 404
 
-    assert client.delete(f"/api/conversations/{tire}").status_code == 204
+    assert client.delete(f"/api/conversations/{tire}").status_code == 200
     assert [c["id"] for c in client.get("/api/conversations").json()["conversations"]] == [oil]
-    assert client.delete("/api/conversations").status_code == 204
+    assert client.delete("/api/conversations").status_code == 200
     assert client.get("/api/conversations").json() == {"conversations": []}
 
 
@@ -751,6 +751,7 @@ def test_opened_copies_are_marked_as_from_the_internet_and_removed_with_the_docu
     assert marked == opened
     assert opened[0].name == "rechnungfdp.html"
     client.delete(f"/api/documents/{doc_id}")
+    client.delete("/api/trash")
     assert not opened[0].exists()
 
 

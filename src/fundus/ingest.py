@@ -92,8 +92,13 @@ class Ingestor:
         sha256 = hashlib.sha256(data).hexdigest()
         with self._submit_lock:
             existing = self.library.find_by_sha(sha256)
+            restored = existing is not None and existing.trash_id is not None
+            if restored:  # adding a file that is in the trash brings it back
+                self.library.restore_document(existing.id, folder)
+                existing = self.library.get_document(existing.id)
+                self._wake.set()
             if existing is not None and existing.status != "error":
-                return existing, True
+                return existing, not restored
             if existing is not None:  # adding a failed file again means: try again
                 self.path_of(existing).write_bytes(data)
                 return self.retry(existing.id), False
@@ -108,12 +113,17 @@ class Ingestor:
         self._wake.set()
         return self.library.get_document(doc_id)
 
-    def delete(self, doc_id: int) -> bool:
-        doc = self.library.delete_document(doc_id)
-        if doc is None:
-            return False
-        (self.files_dir / doc.stored_name).unlink(missing_ok=True)
-        return True
+    def restore(self, trash_id: int) -> bool:
+        restored = self.library.restore(trash_id)
+        self._wake.set()  # it may contain documents that were still waiting
+        return restored
+
+    def purge(self, trash_id: int | None = None) -> tuple[int, list[Document]]:
+        """Delete one trash item, or everything in the trash, including the stored files."""
+        items, documents = self.library.purge(trash_id)
+        for doc in documents:
+            self.path_of(doc).unlink(missing_ok=True)
+        return items, documents
 
     def path_of(self, doc: Document) -> Path:
         return self.files_dir / doc.stored_name

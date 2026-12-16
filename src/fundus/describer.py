@@ -53,6 +53,9 @@ class PictureWorker:
                 if current.pictures_status != "processing":
                     status = current.pictures_status  # stopped by the user ("skipped")
                     break
+                if current.trash_id is not None:
+                    status = "queued"  # costs nothing in the trash; continues if it is restored
+                    break
                 limit = self.monthly_limit()
                 if limit is not None and self.library.month_spend() >= limit:
                     raise LlmError("budget")

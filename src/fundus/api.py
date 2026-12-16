@@ -77,6 +77,10 @@ class DocumentUpdate(BaseModel):
     folder: str = Field(max_length=2000)
 
 
+class FolderPath(BaseModel):
+    path: str = Field(max_length=4000)
+
+
 class FolderMove(BaseModel):
     path: str = Field(max_length=2000)
     to: str = Field(max_length=2000)
@@ -180,7 +184,7 @@ def create_app(
 
     def document_or_404(doc_id: int):
         doc = library.get_document(doc_id)
-        if doc is None:
+        if doc is None or doc.trash_id is not None:
             return None, JSONResponse({"error": "not found"}, status_code=404)
         return doc, None
 
@@ -258,10 +262,21 @@ def create_app(
 
     @app.post("/api/documents/{doc_id}/retry")
     def retry(doc_id: int):
-        doc = ingestor.retry(doc_id)
-        if doc is None:
-            return JSONResponse({"error": "not found"}, status_code=404)
-        return doc.public()
+        _, missing = document_or_404(doc_id)
+        return missing or ingestor.retry(doc_id).public()
+
+    @app.get("/api/folders")
+    def folders():
+        return library.list_folders()
+
+    @app.post("/api/folders")
+    def create_folder(folder: FolderPath):
+        path = clean_folder(folder.path)
+        if not path:
+            return JSONResponse({"error": "path required"}, status_code=400)
+        if not library.create_folder(path):
+            return JSONResponse({"error": "exists"}, status_code=409)
+        return JSONResponse({"path": path}, status_code=201)
 
     @app.post("/api/folders/move")
     def move_folder(move: FolderMove):
@@ -278,20 +293,48 @@ def create_app(
         folder = clean_folder(path)
         if not folder:
             return JSONResponse({"error": "path required"}, status_code=400)
-        deleted = sum(1 for doc in library.documents_in_folder(folder) if remove(doc.id))
-        return {"deleted": deleted}
-
-    def remove(doc_id: int) -> bool:
-        if not ingestor.delete(doc_id):
-            return False
-        shutil.rmtree(scratch_dir / str(doc_id), ignore_errors=True)  # copies made by "open original"
-        return True
+        trashed = library.trash_folder(folder)
+        if trashed is None:
+            return JSONResponse({"error": "not found"}, status_code=404)
+        trash_id, documents = trashed
+        return {"trash_id": trash_id, "deleted": documents}
 
     @app.delete("/api/documents/{doc_id}")
     def delete(doc_id: int):
-        if not remove(doc_id):
+        trash_id = library.trash_document(doc_id)
+        if trash_id is None:
+            return JSONResponse({"error": "not found"}, status_code=404)
+        return {"trash_id": trash_id}
+
+    # -- trash -------------------------------------------------------------------------------------
+
+    @app.get("/api/trash")
+    def trash():
+        return library.list_trash()
+
+    @app.post("/api/trash/{trash_id}/restore")
+    def restore(trash_id: int):
+        if not ingestor.restore(trash_id):
+            return JSONResponse({"error": "not found"}, status_code=404)
+        if pictures_worker is not None:
+            pictures_worker.wake()
+        return Response(status_code=204)
+
+    def purge(trash_id: int | None = None) -> int:
+        items, documents = ingestor.purge(trash_id)
+        for doc in documents:
+            shutil.rmtree(scratch_dir / str(doc.id), ignore_errors=True)  # copies made by "open original"
+        return items
+
+    @app.delete("/api/trash/{trash_id}")
+    def delete_for_good(trash_id: int):
+        if not purge(trash_id):
             return JSONResponse({"error": "not found"}, status_code=404)
         return Response(status_code=204)
+
+    @app.delete("/api/trash")
+    def empty_trash():
+        return {"deleted": purge()}
 
     @app.get("/api/documents/{doc_id}/file")
     def original(doc_id: int):
@@ -515,14 +558,14 @@ def create_app(
 
     @app.delete("/api/conversations/{conversation_id}")
     def delete_conversation(conversation_id: int):
-        if not library.delete_conversation(conversation_id):
+        trash_id = library.trash_conversation(conversation_id)
+        if trash_id is None:
             return JSONResponse({"error": "not found"}, status_code=404)
-        return Response(status_code=204)
+        return {"trash_id": trash_id}
 
     @app.delete("/api/conversations")
     def delete_all_conversations():
-        library.delete_all_conversations()
-        return Response(status_code=204)
+        return {"trash_id": library.trash_all_conversations()}
 
     @app.post("/api/conversations/{conversation_id}/export")
     def export(conversation_id: int, request: ExportRequest | None = None):

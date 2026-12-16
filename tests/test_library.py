@@ -122,7 +122,7 @@ def test_replace_chunks_overwrites_previous_ones(library, embedder):
 
 
 def test_stats_reports_busy_while_work_is_pending(library, embedder):
-    assert library.stats() == {"documents": 0, "chunks": 0, "busy": False}
+    assert library.stats() == {"documents": 0, "chunks": 0, "busy": False, "trash": 0}
 
     library.add_document("a.pdf", "pdf", sha256="a", size=1, stored_name="a.pdf")
 
@@ -253,14 +253,16 @@ def test_documents_remember_their_folder(library):
     assert library.get_document(doc.id).public()["folder"] == "Auto/Golf"
 
 
-def test_folder_listing_includes_subfolders_but_not_lookalikes(library):
+def test_deleting_a_folder_includes_subfolders_but_not_lookalikes(library):
     ids = {}
     for name, folder in [("a", "Auto"), ("b", "Auto/Golf"), ("c", "Autos"), ("d", "")]:
         ids[name] = library.add_document(
             f"{name}.pdf", "pdf", sha256=name, size=1, stored_name=name, folder=folder
         ).id
 
-    assert sorted(d.id for d in library.documents_in_folder("Auto")) == sorted([ids["a"], ids["b"]])
+    library.trash_folder("Auto")
+
+    assert sorted(d.id for d in library.list_documents()) == sorted([ids["c"], ids["d"]])
 
 
 def test_vector_cutoff_drops_unrelated_meaning_only_matches(library, embedder):
