@@ -54,6 +54,18 @@ interface Document {
   pictures_cost_usd: number | null;    // spent on describing this document's pictures (null = unknown price)
 }
 
+interface TrashItem {      // one deletion, restored or deleted for good as a whole
+  id: number;
+  kind: "document" | "folder" | "conversation" | "conversations";
+  name: string;            // "" for "conversations" (all of them at once)
+  folder: string;          // where it was; "" = top level
+  deleted_at: string;      // ISO 8601
+  documents: number;
+  conversations: number;
+  size: number;            // bytes of the stored files
+  file_kind: Kind | null;  // only for kind = "document"
+}
+
 interface Usage {          // one AI call (or the sum for an answer)
   input_tokens: number;
   output_tokens: number;   // includes the model's thinking
@@ -83,17 +95,27 @@ The UI composes the human label from `kind`, `page` and `location`, e.g.
 All text fields are plain text. The UI must escape them; highlighting of query
 words in `snippet` happens client-side.
 
+Trashed documents and conversations are left out of lists, search and answers, count as
+"not found" (`404`) everywhere except in `/api/trash`, are not read and their pictures are
+not sent to the AI. Uploading a file that is in the trash restores it into the given folder.
+
 ## Endpoints
 
 | Method | Path | Body / query | Response |
 |---|---|---|---|
-| GET | `/api/status` | – | `{ version: string, documents: number, chunks: number, busy: boolean, pictures: PictureProgress }` (`busy` = documents queued/being read; poll every second while `busy` or `pictures.active`) |
+| GET | `/api/status` | – | `{ version: string, documents: number, chunks: number, busy: boolean, trash: number, pictures: PictureProgress }` (`trash` = items in the trash; `documents` and `chunks` do not count it; `busy` = documents queued/being read; poll every second while `busy` or `pictures.active`) |
 | GET | `/api/documents` | – | `Document[]`, newest first |
 | POST | `/api/documents` | multipart, field `files` (repeatable); optional field `paths` (repeatable, same order as `files`): the file's relative path inside a dropped folder, e.g. `Auto Unterlagen/Golf/Handbuch.pdf`; `.zip` and `.eml` files are unpacked | `{ results: UploadResult[] }`, see below |
-| DELETE | `/api/folders` | `?path=Auto Unterlagen/Golf` | `{ deleted: number }`: removes every document in that folder and its subfolders |
+| GET | `/api/folders` | – | `string[]`: the full path of every folder, including empty ones |
+| POST | `/api/folders` | `{ path: string }` | `201 { path: string }` (folders above it are created too); `409 { error: "exists" }`; `400` without a usable name |
+| DELETE | `/api/folders` | `?path=Auto Unterlagen/Golf` | `{ trash_id: number, deleted: number }`: moves the folder with its subfolders and documents to the trash (`deleted` = documents); `404` if there is no such folder |
 | PATCH | `/api/documents/{id}` | `{ folder: string }` ("" = top level) | `Document`: the document moved to that folder |
 | POST | `/api/folders/move` | `{ path: string, to: string }` (`to` = the folder's new full path; renaming = same parent, new name) | `{ moved: number }`; `400` when `to` is inside `path` or either is empty. Moving into an existing folder merges them |
-| DELETE | `/api/documents/{id}` | – | `204` |
+| DELETE | `/api/documents/{id}` | – | `{ trash_id: number }`: moves the document to the trash |
+| GET | `/api/trash` | – | `TrashItem[]`, newest first |
+| POST | `/api/trash/{id}/restore` | – | `204`: everything deleted together goes back to where it was; missing folders are created again |
+| DELETE | `/api/trash/{id}` | – | `204`: deletes this item for good, with the stored files |
+| DELETE | `/api/trash` | – | `{ deleted: number }`: empties the trash |
 | POST | `/api/documents/{id}/retry` | – | `Document`: a failed document is queued again; any other is returned unchanged. Adding a failed file again does the same |
 | GET | `/api/documents/{id}/file` | `?token=` | the original file with its content type |
 | POST | `/api/documents/{id}/open` | – | `204`; opens the original in the OS default app |
@@ -106,8 +128,8 @@ words in `snippet` happens client-side.
 | POST | `/api/ask` | `{ question: string, conversation_id?: number }` (omit the id to start a new conversation; the server keeps the history) | `text/event-stream`, see below |
 | GET | `/api/conversations` | `?q=<text>&limit=50` | `{ conversations: ConversationSummary[] }`: newest first; with `q`, best matches first |
 | GET | `/api/conversations/{id}` | – | `Conversation` |
-| DELETE | `/api/conversations/{id}` | – | `204` |
-| DELETE | `/api/conversations` | – | `204` (deletes all) |
+| DELETE | `/api/conversations/{id}` | – | `{ trash_id: number }`: moves the conversation to the trash |
+| DELETE | `/api/conversations` | – | `{ trash_id: number \| null }`: moves all of them to the trash as one item (`null` if there were none) |
 | POST | `/api/conversations/{id}/export` | `{ message?: number, language?: "de" \| "en" }` (index of an assistant message in `messages`, omit for the whole conversation; `language` = the UI's current language for headings) | `{ filename: string, path: string }`: a PDF saved to the user's Downloads folder and opened in the default PDF viewer |
 | GET | `/api/costs` | – | `Costs` |
 | GET | `/api/pictures/estimate` | `?ids=1,2,3` | `{ pictures: number, cost_usd: number \| null, model: string, provider: string \| null }` (`cost_usd` null when the price is unknown) |

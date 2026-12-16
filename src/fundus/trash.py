@@ -162,7 +162,9 @@ class FoldersAndTrash:
             "select t.*, "
             "(select count(*) from documents d where d.trash_id = t.id) as documents, "
             "(select coalesce(sum(size), 0) from documents d where d.trash_id = t.id) as size, "
-            "(select count(*) from conversations c where c.trash_id = t.id) as conversations "
+            "(select count(*) from conversations c where c.trash_id = t.id) as conversations, "
+            "case t.kind when 'document' then (select kind from documents d where d.trash_id = t.id) end "
+            "as file_kind "
             "from trash t order by t.id desc"
         )
         return [dict(r) for r in rows]

@@ -3,8 +3,8 @@ import { withToken } from "./token";
 import type {
   AppStatus,
   Conversation,
-  Costs,
   ConversationSummary,
+  Costs,
   Doc,
   Hit,
   Model,
@@ -12,6 +12,7 @@ import type {
   Provider,
   Settings,
   SettingsPatch,
+  TrashItem,
   UploadResult,
 } from "./types";
 
@@ -81,8 +82,11 @@ export function createApi(token: string, fetchFn: typeof fetch, onUnauthorized: 
     },
     moveDocument: (id: number, folder: string) => json<Doc>(`/api/documents/${id}`, jsonBody("PATCH", { folder })),
     moveFolder: (path: string, to: string) => json<{ moved: number }>("/api/folders/move", jsonBody("POST", { path, to })),
+    folders: () => json<string[]>("/api/folders"),
+    createFolder: (path: string) => json<{ path: string }>("/api/folders", jsonBody("POST", { path })),
+    /** Deleting moves things to the trash; `trash_id` is what restoreTrash needs to undo it. */
     deleteFolder: (path: string) =>
-      json<{ deleted: number }>(`/api/folders?path=${encodeURIComponent(path)}`, { method: "DELETE" }),
+      json<{ trash_id: number; deleted: number }>(`/api/folders?path=${encodeURIComponent(path)}`, { method: "DELETE" }),
     costs: () => json<Costs>("/api/costs"),
     /** Saves a conversation (or one answer, by message index) as PDF with headings in `language`. */
     exportConversation: (id: number, message: number | null, language: Lang) =>
@@ -91,7 +95,11 @@ export function createApi(token: string, fetchFn: typeof fetch, onUnauthorized: 
         jsonBody("POST", message == null ? { language } : { message, language }),
       ),
     retryDocument: (id: number) => json<Doc>(`/api/documents/${id}/retry`, { method: "POST" }),
-    deleteDocument: (id: number) => json<void>(`/api/documents/${id}`, { method: "DELETE" }),
+    deleteDocument: (id: number) => json<{ trash_id: number }>(`/api/documents/${id}`, { method: "DELETE" }),
+    trash: () => json<TrashItem[]>("/api/trash"),
+    restoreTrash: (id: number) => json<void>(`/api/trash/${id}/restore`, { method: "POST" }),
+    deleteTrash: (id: number) => json<void>(`/api/trash/${id}`, { method: "DELETE" }),
+    emptyTrash: () => json<{ deleted: number }>("/api/trash", { method: "DELETE" }),
     openDocument: (id: number) => json<void>(`/api/documents/${id}/open`, { method: "POST" }),
     fileUrl: (id: number) => withToken(`/api/documents/${id}/file`, token),
     search: (q: string, limit = 20) =>
@@ -114,8 +122,8 @@ export function createApi(token: string, fetchFn: typeof fetch, onUnauthorized: 
         `/api/conversations?${q.trim() ? `q=${encodeURIComponent(q.trim())}&` : ""}limit=50`,
       ).then((r) => r.conversations),
     conversation: (id: number) => json<Conversation>(`/api/conversations/${id}`),
-    deleteConversation: (id: number) => json<void>(`/api/conversations/${id}`, { method: "DELETE" }),
-    deleteAllConversations: () => json<void>("/api/conversations", { method: "DELETE" }),
+    deleteConversation: (id: number) => json<{ trash_id: number }>(`/api/conversations/${id}`, { method: "DELETE" }),
+    deleteAllConversations: () => json<{ trash_id: number | null }>("/api/conversations", { method: "DELETE" }),
     pictureEstimate: (ids: number[]) => json<PictureEstimate>(`/api/pictures/estimate?ids=${ids.join(",")}`),
     describePictures: (ids: number[]) => json<{ queued: number }>("/api/pictures/describe", jsonBody("POST", { ids })),
     skipPictures: (ids: number[]) => json<void>("/api/pictures/skip", jsonBody("POST", { ids })),

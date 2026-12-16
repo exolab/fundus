@@ -159,6 +159,27 @@ describe("createApi — export, costs, folders, uploads", () => {
   });
 });
 
+describe("createApi — folders and trash", () => {
+  it("creates folders and manages the trash", async () => {
+    const fetchFn = mockFetch(200, { trash_id: 5 });
+    const api = createApi("t", fetchFn as unknown as typeof fetch, () => {});
+    await api.folders();
+    await api.createFolder("Auto/Golf");
+    expect(await api.deleteDocument(4)).toEqual({ trash_id: 5 });
+    await api.trash();
+    await api.restoreTrash(5);
+    await api.deleteTrash(5);
+    await api.emptyTrash();
+    expect(fetchFn.mock.calls.map((c) => {
+      const [url, init] = c as unknown as [string, RequestInit];
+      return `${init.method ?? "GET"} ${url}`;
+    })).toEqual([
+      "GET /api/folders", "POST /api/folders", "DELETE /api/documents/4", "GET /api/trash",
+      "POST /api/trash/5/restore", "DELETE /api/trash/5", "DELETE /api/trash",
+    ]);
+  });
+});
+
 describe("createApi — retrying", () => {
   it("asks the backend to read a failed document again", async () => {
     const fetchFn = mockFetch(200, {});

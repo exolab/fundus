@@ -1,6 +1,6 @@
 import { createT } from "./i18n";
 import type { Doc } from "./types";
-import { batchUploads, buildTree, collectDroppedFiles, filesFromDirectoryInput, folderStatus, type DroppedEntry } from "./folders";
+import { batchUploads, buildTree, collectDroppedFiles, filesFromDirectoryInput, folderStatus, freeFolderPath, intoFolder, type DroppedEntry } from "./folders";
 
 const de = createT("de");
 const en = createT("en");
@@ -116,5 +116,26 @@ describe("filesFromDirectoryInput", () => {
     const f = (path: string) => Object.assign(new File(["x"], path.split("/").pop()!), { webkitRelativePath: path });
     const items = filesFromDirectoryInput([f("Auto/a.pdf"), f("Auto/.DS_Store"), f("Auto/.cache/x.pdf"), f("Auto/Golf/b.pdf")]);
     expect(items.map((i) => i.path)).toEqual(["Auto/a.pdf", "Auto/Golf/b.pdf"]);
+  });
+});
+
+describe("folders of their own", () => {
+  it("shows empty folders, including the ones above them", () => {
+    const root = buildTree([doc("a.pdf", "Auto")], ["Auto", "Werkstatt/Fräse"]);
+    expect(root.folders.map((f) => [f.path, f.count])).toEqual([["Auto", 1], ["Werkstatt", 0]]);
+    expect(root.folders[1].folders.map((f) => f.path)).toEqual(["Werkstatt/Fräse"]);
+  });
+
+  it("finds a free name for a new folder", () => {
+    const root = buildTree([], ["Neuer Ordner", "Neuer Ordner 2", "Auto/Neuer Ordner"]);
+    expect(freeFolderPath(root, "", "Neuer Ordner")).toBe("Neuer Ordner 3");
+    expect(freeFolderPath(root, "Auto", "Neuer Ordner")).toBe("Auto/Neuer Ordner 2");
+    expect(freeFolderPath(buildTree([]), "", "Neuer Ordner")).toBe("Neuer Ordner");
+  });
+
+  it("puts added files into a folder", () => {
+    const file = new File(["x"], "a.pdf");
+    expect(intoFolder([{ file, path: "Golf/a.pdf" }], "Auto")).toEqual([{ file, path: "Auto/Golf/a.pdf" }]);
+    expect(intoFolder([{ file, path: "a.pdf" }], "")).toEqual([{ file, path: "a.pdf" }]);
   });
 });

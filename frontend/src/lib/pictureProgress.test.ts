@@ -41,7 +41,7 @@ describe("progressLine", () => {
 
 describe("needsFastPolling", () => {
   const status = (busy: boolean, active: boolean): AppStatus => ({
-    version: "x", documents: 1, chunks: 1, busy, pictures: progress({ active }),
+    version: "x", documents: 1, chunks: 1, trash: 0, busy, pictures: progress({ active }),
   });
 
   it("polls fast while documents are read or pictures are described", () => {
@@ -53,7 +53,7 @@ describe("needsFastPolling", () => {
   });
 
   it("tolerates a status without picture progress", () => {
-    expect(needsFastPolling({ version: "x", documents: 0, chunks: 0, busy: false }, [])).toBe(false);
+    expect(needsFastPolling({ version: "x", documents: 0, chunks: 0, trash: 0, busy: false }, [])).toBe(false);
   });
 });
 
@@ -101,7 +101,7 @@ describe("finishNotice", () => {
 });
 
 describe("trackRun", () => {
-  const status = (active: boolean): AppStatus => ({ version: "x", documents: 1, chunks: 1, busy: false, pictures: progress({ active }) });
+  const status = (active: boolean): AppStatus => ({ version: "x", documents: 1, chunks: 1, trash: 0, busy: false, pictures: progress({ active }) });
 
   it("starts watching when pictures are being described and collects the documents", () => {
     const r1 = trackRun(null, status(true), [doc(1, { pictures_status: "processing" }), doc(2, { pictures_status: "queued" })]);

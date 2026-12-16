@@ -151,6 +151,7 @@ def test_the_trash_lists_what_was_deleted_newest_first(client, library, embedder
         ("document", "a.txt", "Auto", 1),
     ]
     assert items[1]["size"] > 0 and items[0]["deleted_at"]
+    assert [i["file_kind"] for i in items] == [None, None, "text"]
 
 
 def test_emptying_the_trash_deletes_for_good(client, library, ingestor, add, tmp_path):

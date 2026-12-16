@@ -14,8 +14,9 @@ export interface FolderNode {
 
 const collator = new Intl.Collator("de", { numeric: true, sensitivity: "base" });
 
-/** Groups documents by their `folder` path; folders sorted by name, documents keep their order (newest first). */
-export function buildTree(docs: Doc[]): FolderNode {
+/** Groups documents by their `folder` path and adds the other `folders` (empty ones); folders are sorted by
+ * name, documents keep their order (newest first). */
+export function buildTree(docs: Doc[], folders: string[] = []): FolderNode {
   const root: FolderNode = { name: "", path: "", folders: [], docs: [], count: 0, all: [] };
   const byPath = new Map<string, FolderNode>([["", root]]);
 
@@ -30,6 +31,7 @@ export function buildTree(docs: Doc[]): FolderNode {
     return node;
   };
 
+  for (const path of folders) folderFor(path);
   for (const doc of docs) {
     const path = (doc.folder ?? "").split("/").filter(Boolean).join("/");
     folderFor(path).docs.push(doc);
@@ -51,6 +53,16 @@ export function buildTree(docs: Doc[]): FolderNode {
   return root;
 }
 
+/** Path for a new folder called `name` in `parent`, numbered if that name is taken. */
+export function freeFolderPath(tree: FolderNode, parent: string, name: string): string {
+  let node: FolderNode | undefined = tree;
+  for (const part of parent.split("/").filter(Boolean)) node = node?.folders.find((f) => f.name === part);
+  const taken = new Set(node?.folders.map((f) => f.name));
+  let free = name;
+  for (let n = 2; taken.has(free); n++) free = `${name} ${n}`;
+  return parent ? `${parent}/${free}` : free;
+}
+
 /** "2 werden gelesen, 1 wartet, 1 Problem" — empty when everything inside is ready. */
 export function folderStatus(node: FolderNode, t: T): string {
   const reading = node.all.filter((d) => d.status === "processing").length;
@@ -68,6 +80,10 @@ export interface UploadItem {
   /** Relative path inside a dropped folder, or just the file name. */
   path: string;
 }
+
+/** Files picked or dropped for a folder ("" = top level) get its path in front. */
+export const intoFolder = (items: UploadItem[], folder: string): UploadItem[] =>
+  folder ? items.map((item) => ({ ...item, path: `${folder}/${item.path}` })) : items;
 
 /** Splits an upload into requests of at most `maxFiles` files and about `maxBytes` bytes. */
 export function batchUploads(items: UploadItem[], maxFiles = 20, maxBytes = 50 * 1024 * 1024): UploadItem[][] {

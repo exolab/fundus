@@ -360,6 +360,41 @@ mark {
   color: var(--blue-strong);
 }
 
+.folder-empty {
+  padding-block: 0.25rem;
+  font-size: 0.85rem;
+  color: var(--graphite);
+}
+
+.sidebar-trash {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex: none;
+  margin: 0 -0.25rem;
+  padding: 0.5rem 0.6rem;
+  border: 0;
+  border-radius: var(--radius-s);
+  background: transparent;
+  color: var(--ink);
+  font-size: 0.95rem;
+  text-align: left;
+  cursor: pointer;
+}
+
+.sidebar-trash:hover {
+  background: color-mix(in srgb, var(--blue-tint) 55%, transparent);
+}
+
+.sidebar-trash.is-active {
+  background: var(--blue-tint);
+  font-weight: 700;
+}
+
+.sidebar-trash .row-meta {
+  margin-left: auto;
+}
+
 .sidebar-empty {
   color: var(--graphite);
   font-size: var(--step--1);
@@ -896,6 +931,38 @@ body.is-resizing * {
   overflow: hidden;
 }
 
+.trash-item {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.history-list > .trash-item {
+  padding: 0.7rem 0.6rem 0.7rem 1.1rem;
+}
+
+.trash-item > svg {
+  flex: none;
+}
+
+.trash-what {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  flex: 1;
+  min-width: 0;
+}
+
+.trash-what .conv-meta {
+  flex-wrap: wrap;
+  gap: 0 0.9rem;
+}
+
+.trash-name {
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
 .conv-remove {
   margin-top: 0.75rem;
 }
@@ -915,6 +982,16 @@ body.is-resizing * {
   padding: 0.55rem 0.6rem 0.55rem 1rem;
   border-radius: var(--radius-m);
   background: var(--blue-tint);
+}
+
+.notice-text {
+  flex: 1;
+}
+
+.notice-action {
+  align-self: center;
+  padding: 0.35rem 0.5rem;
+  font-size: var(--step-0);
 }
 
 .notice.is-warn {

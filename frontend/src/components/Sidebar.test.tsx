@@ -11,9 +11,14 @@ const doc = (filename: string, folder = "", over: Partial<Doc> = {}): Doc => ({
   pictures_cost_usd: null, error_detail: null, ...over,
 });
 
-function setup(docs: Doc[], extra: { hasKey?: boolean; selectedDocId?: number } = {}) {
+function setup(docs: Doc[], extra: { hasKey?: boolean; selectedDocId?: number; folders?: string[]; trashCount?: number } = {}) {
   const props = {
     docs,
+    folders: extra.folders ?? [],
+    onCreateFolder: vi.fn(async () => {}),
+    trashCount: extra.trashCount ?? 0,
+    trashActive: false,
+    onTrash: vi.fn(),
     selectedDocId: extra.selectedDocId ?? null,
     onAdd: vi.fn(),
     onOpenDoc: vi.fn(),
@@ -130,12 +135,67 @@ describe("Sidebar tree", () => {
   });
 });
 
+describe("Sidebar folders and trash", () => {
+  it("creates a folder at the top and lets you name it right away", async () => {
+    const { props, view } = setup([doc("a.pdf")], { folders: ["Neuer Ordner"] });
+    fireEvent.click(screen.getByRole("button", { name: "Neuer Ordner" }));
+    await waitFor(() => expect(props.onCreateFolder).toHaveBeenCalledWith("Neuer Ordner 2"));
+    view.rerender(
+      <I18nProvider lang="de">
+        <Sidebar {...props} folders={["Neuer Ordner", "Neuer Ordner 2"]} />
+      </I18nProvider>,
+    );
+    const input = await screen.findByRole("textbox", { name: "Neuer Name für den Ordner Neuer Ordner 2" });
+    fireEvent.change(input, { target: { value: "Werkstatt" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(props.onRenameFolder).toHaveBeenCalledWith(expect.objectContaining({ path: "Neuer Ordner 2" }), "Werkstatt"));
+  });
+
+  it("creates a folder inside another one from its menu", async () => {
+    const { props } = setup([doc("a.pdf", "Auto")], { folders: ["Auto"] });
+    openMenu("Auto");
+    fireEvent.click(screen.getByRole("menuitem", { name: "Neuer Ordner" }));
+    await waitFor(() => expect(props.onCreateFolder).toHaveBeenCalledWith("Auto/Neuer Ordner"));
+    expect(row("Auto")).toHaveAttribute("aria-expanded", "true");
+  });
+
+  it("shows an empty folder and says so", () => {
+    setup([], { folders: ["Werkstatt"] });
+    expect(screen.queryByText(/Noch nichts da/)).toBeNull();
+    fireEvent.click(row("Werkstatt"));
+    expect(screen.getByText(/Noch leer/)).toBeInTheDocument();
+  });
+
+  it("adds documents straight into a folder", () => {
+    const { props, view } = setup([], { folders: ["Auto"] });
+    openMenu("Auto");
+    fireEvent.click(screen.getByRole("menuitem", { name: "Dokumente hier hinzufügen …" }));
+    const file = new File(["x"], "Golf.pdf");
+    fireEvent.change(view.container.querySelector('input[type="file"]')!, { target: { files: [file] } });
+    expect(props.onAdd).toHaveBeenCalledWith([{ file, path: "Auto/Golf.pdf" }]);
+    // the next normal upload goes to the top level again
+    fireEvent.click(screen.getByRole("button", { name: "Dokumente hinzufügen" }));
+    fireEvent.change(view.container.querySelector('input[type="file"]')!, { target: { files: [file] } });
+    expect(props.onAdd).toHaveBeenLastCalledWith([{ file, path: "Golf.pdf" }]);
+  });
+
+  it("opens the trash and shows how much is in it", () => {
+    const { props } = setup([], { trashCount: 3 });
+    const trash = screen.getByRole("button", { name: /^Papierkorb/ });
+    expect(trash).toHaveTextContent("3");
+    fireEvent.click(trash);
+    expect(props.onTrash).toHaveBeenCalled();
+  });
+});
+
 describe("Sidebar actions", () => {
   it("offers move, rename and remove for folders in the ⋯ menu", () => {
     setup([doc("a.pdf", "Auto")]);
     openMenu("Auto");
     const menu = screen.getByRole("menu");
-    expect(within(menu).getAllByRole("menuitem").map((m) => m.textContent)).toEqual(["Verschieben …", "Umbenennen", "Entfernen …"]);
+    expect(within(menu).getAllByRole("menuitem").map((m) => m.textContent)).toEqual([
+      "Dokumente hier hinzufügen …", "Neuer Ordner", "Verschieben …", "Umbenennen", "Löschen",
+    ]);
   });
 
   it("opens the same menu with a right click, and closes it with Escape", () => {
@@ -146,22 +206,21 @@ describe("Sidebar actions", () => {
     expect(screen.queryByRole("menu")).toBeNull();
   });
 
-  it("removes a whole folder after confirming with the count", async () => {
+  it("deletes a whole folder right away; it can be undone", async () => {
     const { props } = setup([doc("a.pdf", "Auto"), doc("b.pdf", "Auto/Golf")]);
     openMenu("Auto");
-    fireEvent.click(screen.getByRole("menuitem", { name: "Entfernen …" }));
-    const dialog = screen.getByRole("dialog");
-    expect(within(dialog).getByText(/Den Ordner „Auto“ und die 2 Dokumente darin/)).toBeInTheDocument();
-    fireEvent.click(within(dialog).getByRole("button", { name: "Entfernen" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Löschen" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
     await waitFor(() => expect(props.onRemoveFolder).toHaveBeenCalledWith(expect.objectContaining({ path: "Auto", count: 2 })));
   });
 
-  it("removes a document after confirming", async () => {
+  it("deletes a document right away, from the menu or with the Delete key", async () => {
     const { props } = setup([doc("Handbuch.pdf")]);
     openMenu("Handbuch.pdf");
-    fireEvent.click(screen.getByRole("menuitem", { name: "Entfernen …" }));
-    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Entfernen" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Löschen" }));
     await waitFor(() => expect(props.onRemove).toHaveBeenCalledWith(expect.objectContaining({ filename: "Handbuch.pdf" })));
+    fireEvent.keyDown(row("Handbuch.pdf"), { key: "Delete" });
+    await waitFor(() => expect(props.onRemove).toHaveBeenCalledTimes(2));
   });
 
   it("describes pictures after showing the estimate", async () => {

@@ -11,12 +11,20 @@ import { SearchResults } from "./components/SearchResults";
 import { SettingsDialog } from "./components/SettingsDialog";
 import { ResizeHandle } from "./components/ResizeHandle";
 import { Sidebar } from "./components/Sidebar";
+import { TrashView } from "./components/TrashView";
 import { Viewer, type ViewTarget } from "./components/Viewer";
 import { I18nProvider, useLang, useT } from "./i18n-context";
 import { ApiError, createApi, type Api } from "./lib/api";
 import { conversationToTurns, exportMessageIndex } from "./lib/conversations";
 import { askErrorCode, askErrorMessage } from "./lib/errors";
-import { batchUploads, collectDroppedFiles, type DroppedEntry, type FolderNode, type UploadItem } from "./lib/folders";
+import {
+  batchUploads,
+  collectDroppedFiles,
+  intoFolder,
+  type DroppedEntry,
+  type FolderNode,
+  type UploadItem,
+} from "./lib/folders";
 import { INTERNAL_DRAG_TYPE, folderMoveTarget, renameTarget, type DragItem } from "./lib/moves";
 import { MIN_SIDEBAR_WIDTH, effectiveSidebarWidth, maxSidebarWidth } from "./lib/sidebarWidth";
 import { plural, resolveLanguage } from "./lib/i18n";
@@ -61,7 +69,7 @@ function Unauthorized() {
   );
 }
 
-type Mode = "home" | "search" | "chat" | "history";
+type Mode = "home" | "search" | "chat" | "history" | "trash";
 
 interface SearchState {
   query: string;
@@ -81,6 +89,9 @@ function Workspace({
   const t = useT();
   const lang = useLang();
   const [docs, setDocs] = useState<Doc[] | null>(null);
+  const [folders, setFolders] = useState<string[]>([]);
+  // Grows when something was deleted or restored, so open history and trash views reload.
+  const [trashRevision, setTrashRevision] = useState(0);
   const [status, setStatus] = useState<AppStatus | null>(null);
   const [offline, setOffline] = useState(false);
   const [notices, setNotices] = useState<Notice[]>([]);
@@ -94,6 +105,7 @@ function Workspace({
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [askInfoOpen, setAskInfoOpen] = useState(false);
   const [dragging, setDragging] = useState(false);
+  const [dropFolder, setDropFolder] = useState("");
   const [windowWidth, setWindowWidth] = useState(() => window.innerWidth);
   // The user's choice this session; undefined = use the saved setting.
   const [widthOverride, setWidthOverride] = useState<{ px: number | null } | undefined>(undefined);
@@ -106,6 +118,8 @@ function Workspace({
   latest.current = { t, lang };
   const refresh = useRef<() => void>(() => {});
   const noticeSeq = useRef(0);
+  // The one message offering undo (or confirming it); the next deletion replaces it.
+  const undoNotice = useRef<number | null>(null);
   const turnSeq = useRef(0);
   const askAbort = useRef<AbortController | null>(null);
   const askingTurn = useRef<number | null>(null);
@@ -114,10 +128,10 @@ function Workspace({
   // ---- notices -------------------------------------------------------------
   const dismiss = useCallback((id: number) => setNotices((ns) => ns.filter((n) => n.id !== id)), []);
   const notify = useCallback(
-    (text: string, tone: Notice["tone"], sticky = false) => {
+    (text: string, tone: Notice["tone"], sticky = false, action?: Notice["action"]) => {
       const id = ++noticeSeq.current;
-      setNotices((ns) => [...ns, { id, text, tone, sticky }]);
-      if (tone === "info" && !sticky) window.setTimeout(() => dismiss(id), 8000);
+      setNotices((ns) => [...ns, { id, text, tone, sticky, action }]);
+      if (tone === "info" && !sticky) window.setTimeout(() => dismiss(id), action ? 15000 : 8000);
       return id;
     },
     [dismiss],
@@ -156,9 +170,10 @@ function Workspace({
     const tick = async () => {
       window.clearTimeout(timer);
       try {
-        const [d, s] = await Promise.all([api.documents(), api.status()]);
+        const [d, s, f] = await Promise.all([api.documents(), api.status(), api.folders()]);
         if (stopped) return;
         setDocs(d);
+        setFolders(f);
         setStatus(s);
         setOffline(false);
         // Watch picture runs so their end is announced, also when they finish between two polls.
@@ -251,11 +266,39 @@ function Workspace({
     setSearch((s) => (s?.hits ? { ...s, hits: s.hits.filter((h) => !ids.has(h.document_id)) } : s));
   }, []);
 
+  const clearUndo = useCallback(() => {
+    if (undoNotice.current !== null) dismiss(undoNotice.current);
+    undoNotice.current = null;
+  }, [dismiss]);
+
+  /** "… liegt jetzt im Papierkorb. [Rückgängig]" — name null = all conversations. */
+  const offerUndo = useCallback(
+    (trashId: number, name: string | null) => {
+      setTrashRevision((r) => r + 1);
+      clearUndo();
+      const undo = async () => {
+        try {
+          await api.restoreTrash(trashId);
+          undoNotice.current = notify(name === null ? t("undo.done.conversations") : t("undo.done", { name }), "info");
+        } catch {
+          notify(t("undo.failed"), "error");
+        } finally {
+          setTrashRevision((r) => r + 1);
+          refresh.current();
+        }
+      };
+      const text = name === null ? t("undo.deleted.conversations") : t("undo.deleted", { name });
+      undoNotice.current = notify(text, "info", false, { label: t("undo"), run: () => void undo() });
+    },
+    [api, notify, clearUndo, t],
+  );
+
   const removeDoc = useCallback(
     async (doc: Doc) => {
       try {
-        await api.deleteDocument(doc.id);
+        const { trash_id } = await api.deleteDocument(doc.id);
         forgetDocuments(new Set([doc.id]));
+        offerUndo(trash_id, doc.filename);
       } catch {
         notify(t("doc.remove.failed", { name: doc.filename }), "error");
       } finally {
@@ -281,8 +324,9 @@ function Workspace({
   const removeFolder = useCallback(
     async (folder: FolderNode) => {
       try {
-        await api.deleteFolder(folder.path);
+        const { trash_id } = await api.deleteFolder(folder.path);
         forgetDocuments(new Set(folder.all.map((d) => d.id)));
+        offerUndo(trash_id, folder.name);
       } catch {
         notify(t("folder.remove.failed", { name: folder.name }), "error");
       } finally {
@@ -323,6 +367,21 @@ function Workspace({
     [api, notify, t],
   );
 
+  const createFolder = useCallback(
+    async (path: string) => {
+      try {
+        await api.createFolder(path);
+        setFolders((f) => [...f, path]);
+      } catch (e) {
+        if (!(e instanceof ApiError && e.status === 401)) notify(t("folder.new.failed"), "error");
+        throw e;
+      } finally {
+        refresh.current();
+      }
+    },
+    [api, notify, t],
+  );
+
   const openDoc = useCallback((doc: Doc) => {
     // Opened from the list there is no matching passage: the viewer shows the document itself.
     setViewer({
@@ -346,6 +405,9 @@ function Workspace({
   useEffect(() => {
     let depth = 0;
     // Rows moved inside the sidebar carry our own type and must not open the upload overlay.
+    /** The sidebar folder under the pointer; "" = none, the file goes to the top level. */
+    const folderAt = (e: DragEvent) =>
+      (e.target instanceof Element && e.target.closest("[data-folder]")?.getAttribute("data-folder")) || "";
     const hasFiles = (e: DragEvent) => {
       const types = Array.from(e.dataTransfer?.types ?? []);
       return types.includes("Files") && !types.includes(INTERNAL_DRAG_TYPE);
@@ -360,6 +422,7 @@ function Workspace({
       if (!hasFiles(e)) return;
       e.preventDefault(); // keeps the webview from navigating to the dropped file
       if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+      setDropFolder(folderAt(e));
     };
     const onLeave = (e: DragEvent) => {
       if (!hasFiles(e)) return;
@@ -371,6 +434,8 @@ function Workspace({
       e.preventDefault();
       depth = 0;
       setDragging(false);
+      const folder = folderAt(e);
+      const add = (items: UploadItem[]) => addItems(intoFolder(items, folder));
       // Entries must be taken while the event is being handled; the walk itself can be async.
       const entries = Array.from(e.dataTransfer?.items ?? [])
         .map((item) => (item.kind === "file" ? (item.webkitGetAsEntry?.() as DroppedEntry | null) : null))
@@ -378,10 +443,10 @@ function Workspace({
       const files = Array.from(e.dataTransfer?.files ?? []);
       if (entries.length > 0) {
         collectDroppedFiles(entries)
-          .then((items) => addItems(items))
-          .catch(() => addItems(files.map((file) => ({ file, path: file.name }))));
+          .then(add)
+          .catch(() => add(files.map((file) => ({ file, path: file.name }))));
       } else if (files.length) {
-        void addItems(files.map((file) => ({ file, path: file.name })));
+        void add(files.map((file) => ({ file, path: file.name })));
       }
     };
     window.addEventListener("dragenter", onEnter);
@@ -558,7 +623,10 @@ function Workspace({
   // ---- layout ----------------------------------------------------------------
   const readyDocs = docs?.filter((d) => d.status === "ready").length ?? 0;
   const reading = docs?.some((d) => d.status === "queued" || d.status === "processing") ?? false;
-  const showTabs = !!search && turns.length > 0 && mode !== "history";
+  const showTabs = !!search && turns.length > 0 && mode !== "history" && mode !== "trash";
+  /** Opens history or trash, or goes back to what was there before. */
+  const toggleMode = (view: "history" | "trash") =>
+    setMode((m) => (m === view ? (turns.length ? "chat" : search ? "search" : "home") : view));
   const viewerRemoved = !!viewer && docs !== null && !docs.some((d) => d.id === viewer.hit.document_id);
   const allNotices: Notice[] = offline ? [{ id: -1, text: t("offline"), tone: "error", sticky: true }, ...notices] : notices;
 
@@ -568,9 +636,23 @@ function Workspace({
       <HistoryView
         api={api}
         onOpen={openConversation}
-        onDeleted={(id) => {
+        revision={trashRevision}
+        onDeleted={(id, trashId, title) => {
           // The open conversation is gone: start fresh instead of asking into a deleted one.
           if (id === null || id === conversationId) resetConversation();
+          if (trashId !== null) offerUndo(trashId, title);
+          refresh.current();
+        }}
+      />
+    );
+  } else if (mode === "trash") {
+    content = (
+      <TrashView
+        api={api}
+        revision={trashRevision}
+        onChanged={() => {
+          clearUndo(); // what it offers may just have been restored or deleted for good
+          refresh.current();
         }}
       />
     );
@@ -622,6 +704,7 @@ function Workspace({
       <div className="sidebar-shell">
         <Sidebar
           docs={docs}
+          folders={folders}
           selectedDocId={viewer?.hit.document_id ?? null}
           onAdd={addItems}
           onOpenDoc={openDoc}
@@ -630,6 +713,10 @@ function Workspace({
           onRemoveFolder={removeFolder}
           onMove={moveItem}
           onRenameFolder={renameFolder}
+          onCreateFolder={createFolder}
+          trashCount={status?.trash ?? 0}
+          trashActive={mode === "trash"}
+          onTrash={() => toggleMode("trash")}
           onSettings={() => setSettingsOpen(true)}
           pictures={{ hasKey, estimate: api.pictureEstimate, describe: describeDoc }}
         />
@@ -650,7 +737,7 @@ function Workspace({
         <QueryBar
           onSearch={runSearch}
           onAsk={(q) => void runAsk(q, false)}
-          onHistory={() => setMode((m) => (m === "history" ? (turns.length ? "chat" : search ? "search" : "home") : "history"))}
+          onHistory={() => toggleMode("history")}
           onSettings={() => setSettingsOpen(true)}
           busy={asking}
           historyActive={mode === "history"}
@@ -708,7 +795,11 @@ function Workspace({
       {dragging && (
         <div className="drop-overlay" aria-hidden="true">
           <div className="drop-card">
-            <p className="drop-title">{t("drop.title")}</p>
+            <p className="drop-title">
+              {dropFolder
+                ? t("drop.title.folder", { name: dropFolder.slice(dropFolder.lastIndexOf("/") + 1) })
+                : t("drop.title")}
+            </p>
             <p className="drop-hint">{t("drop.hint")}</p>
           </div>
         </div>

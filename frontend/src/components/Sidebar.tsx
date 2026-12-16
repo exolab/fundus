@@ -1,6 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from "react";
 import { useLang, useT } from "../i18n-context";
-import { buildTree, filesFromDirectoryInput, folderStatus, type FolderNode, type UploadItem } from "../lib/folders";
+import {
+  buildTree,
+  filesFromDirectoryInput,
+  folderStatus,
+  freeFolderPath,
+  intoFolder,
+  type FolderNode,
+  type UploadItem,
+} from "../lib/folders";
 import { plural } from "../lib/i18n";
 import { canRetry, docErrorMessage } from "../lib/labels";
 import {
@@ -17,7 +25,6 @@ import {
 import { canDescribe, pictureStatusLabel } from "../lib/pictures";
 import type { Doc, PictureEstimate } from "../lib/types";
 import { ActionMenu, type MenuItem } from "./ActionMenu";
-import { ConfirmDialog } from "./ConfirmDialog";
 import { DescribeDialog } from "./DescribeDialog";
 import { Icon } from "./Icon";
 import { KindIcon } from "./KindIcon";
@@ -37,6 +44,8 @@ export interface PictureActions {
 
 interface Props {
   docs: Doc[] | null;
+  /** All folders, including empty ones. */
+  folders: string[];
   /** The document shown in the viewer, highlighted in the list. */
   selectedDocId?: number | null;
   onAdd: (items: UploadItem[]) => void;
@@ -47,6 +56,10 @@ interface Props {
   /** Move a document or folder into `destination` ("" = top level). */
   onMove: (item: DragItem, destination: string) => Promise<void>;
   onRenameFolder: (folder: FolderNode, name: string) => Promise<void>;
+  onCreateFolder: (path: string) => Promise<void>;
+  trashCount: number;
+  trashActive: boolean;
+  onTrash: () => void;
   onSettings: () => void;
   pictures: PictureActions;
 }
@@ -54,8 +67,6 @@ interface Props {
 type Target = { type: "doc"; doc: Doc } | { type: "folder"; node: FolderNode };
 type DialogState =
   | { kind: "move"; item: DragItem }
-  | { kind: "removeDoc"; doc: Doc }
-  | { kind: "removeFolder"; node: FolderNode }
   | { kind: "describe"; doc: Doc }
   | null;
 
@@ -81,11 +92,12 @@ function loadOpen(): Set<string> {
 }
 
 export function Sidebar(props: Props) {
-  const { docs, selectedDocId, onAdd, onRemove, onRemoveFolder, onMove, onRenameFolder, onSettings, pictures } = props;
+  const { docs, folders, selectedDocId, onAdd, onRemove, onRemoveFolder, onMove, onRenameFolder, onSettings, pictures } = props;
   const t = useT();
   const fileInput = useRef<HTMLInputElement>(null);
   const folderInput = useRef<HTMLInputElement>(null);
-  const tree = useMemo(() => buildTree(docs ?? []), [docs]);
+  const addTo = useRef(""); // the folder the next picked files go to
+  const tree = useMemo(() => buildTree(docs ?? [], folders), [docs, folders]);
   const [open, setOpen] = useState<Set<string>>(loadOpen);
   const [menu, setMenu] = useState<{ target: Target; at: { x: number; y: number } } | null>(null);
   const [dialog, setDialog] = useState<DialogState>(null);
@@ -134,6 +146,21 @@ export function Sidebar(props: Props) {
     }
     if (destination) reveal(destination);
   };
+
+  /** Creates "Neuer Ordner" and starts renaming it right away, as Finder and Explorer do. */
+  const createFolder = async (parent: string) => {
+    const path = freeFolderPath(tree, parent, t("folder.new"));
+    await props.onCreateFolder(path);
+    reveal(parent);
+    setRenaming(path);
+  };
+
+  const pickFiles = (folder: string) => {
+    addTo.current = folder;
+    fileInput.current?.click();
+  };
+
+  const remove = (target: Target) => void (target.type === "doc" ? onRemove(target.doc) : onRemoveFolder(target.node));
 
   const rename = async (node: FolderNode, name: string) => {
     await onRenameFolder(node, name);
@@ -192,8 +219,12 @@ export function Sidebar(props: Props) {
       { key: "move", label: t("action.move"), onSelect: () => setDialog({ kind: "move", item: dragItemFor(target) }) },
     ];
     if (target.type === "folder") {
+      const { path } = target.node;
+      items.unshift(
+        { key: "add", label: t("action.addHere"), onSelect: () => pickFiles(path) },
+        { key: "new", label: t("folder.new"), onSelect: () => void createFolder(path) },
+      );
       items.push({ key: "rename", label: t("action.rename"), onSelect: () => setRenaming(target.node.path) });
-      items.push({ key: "remove", label: t("action.remove"), danger: true, onSelect: () => setDialog({ kind: "removeFolder", node: target.node }) });
     } else {
       if (canDescribe(target.doc)) {
         items.push({
@@ -202,8 +233,8 @@ export function Sidebar(props: Props) {
           onSelect: () => setDialog({ kind: "describe", doc: target.doc }),
         });
       }
-      items.push({ key: "remove", label: t("action.remove"), danger: true, onSelect: () => setDialog({ kind: "removeDoc", doc: target.doc }) });
     }
+    items.push({ key: "remove", label: t("action.remove"), danger: true, onSelect: () => remove(target) });
     return items;
   };
 
@@ -222,8 +253,7 @@ export function Sidebar(props: Props) {
     startRename: (path) => setRenaming(path),
     stopRename: () => setRenaming(null),
     rename,
-    askRemove: (target) =>
-      setDialog(target.type === "doc" ? { kind: "removeDoc", doc: target.doc } : { kind: "removeFolder", node: target.node }),
+    remove,
   };
 
   const hint = t("sidebar.add.hint");
@@ -235,13 +265,17 @@ export function Sidebar(props: Props) {
         <span className="brand-tag">{t("app.tagline")}</span>
       </div>
       <div className="add">
-        <button type="button" className="btn btn-primary btn-add" title={hint} onClick={() => fileInput.current?.click()}>
+        <button type="button" className="btn btn-primary btn-add" title={hint} onClick={() => pickFiles("")}>
           <Icon name="plus" size={18} />
           {t("sidebar.add")}
         </button>
         <button type="button" className="link-btn add-folder" title={hint} onClick={() => folderInput.current?.click()}>
           <Icon name="folder" size={16} />
           {t("sidebar.addFolder")}
+        </button>
+        <button type="button" className="link-btn add-folder" onClick={() => void createFolder("")}>
+          <Icon name="folderPlus" size={16} />
+          {t("folder.new")}
         </button>
       </div>
       <input
@@ -253,7 +287,7 @@ export function Sidebar(props: Props) {
         onChange={(e) => {
           const files = Array.from(e.target.files ?? []);
           e.target.value = "";
-          if (files.length) onAdd(files.map((file) => ({ file, path: file.name })));
+          if (files.length) onAdd(intoFolder(files.map((file) => ({ file, path: file.name })), addTo.current));
         }}
       />
       <input
@@ -270,10 +304,20 @@ export function Sidebar(props: Props) {
       <h2 className={`sidebar-title${dropTarget === "" ? " is-drop-target" : ""}`} {...dropHandlers("")}>
         {t("sidebar.title")}
       </h2>
-      {docs && docs.length === 0 && <p className="sidebar-empty">{t("sidebar.empty")}</p>}
+      {docs && docs.length === 0 && folders.length === 0 && <p className="sidebar-empty">{t("sidebar.empty")}</p>}
       <ul className="tree">
         <TreeContents node={tree} depth={0} ctx={ctx} />
       </ul>
+      <button
+        type="button"
+        className={`sidebar-trash${props.trashActive ? " is-active" : ""}`}
+        aria-pressed={props.trashActive}
+        onClick={props.onTrash}
+      >
+        <Icon name="trash" size={18} />
+        <span>{t("trash.title")}</span>
+        {props.trashCount > 0 && <span className="row-meta">{props.trashCount}</span>}
+      </button>
 
       {menu && (
         <ActionMenu
@@ -286,28 +330,6 @@ export function Sidebar(props: Props) {
         />
       )}
       {dialog?.kind === "move" && <MoveDialog item={dialog.item} tree={tree} onMove={move} onClose={() => setDialog(null)} />}
-      {dialog?.kind === "removeDoc" && (
-        <ConfirmDialog
-          title={t("remove.doc.title")}
-          confirmLabel={t("doc.remove")}
-          danger
-          onConfirm={() => onRemove(dialog.doc)}
-          onClose={() => setDialog(null)}
-        >
-          <p>{t("doc.remove.confirm", { name: dialog.doc.filename })}</p>
-        </ConfirmDialog>
-      )}
-      {dialog?.kind === "removeFolder" && (
-        <ConfirmDialog
-          title={t("remove.folder.title")}
-          confirmLabel={t("doc.remove")}
-          danger
-          onConfirm={() => onRemoveFolder(dialog.node)}
-          onClose={() => setDialog(null)}
-        >
-          <p>{plural(t, "folder.remove.confirm", dialog.node.count, { name: dialog.node.name })}</p>
-        </ConfirmDialog>
-      )}
       {dialog?.kind === "describe" && (
         <DescribeDialog
           doc={dialog.doc}
@@ -335,7 +357,7 @@ interface TreeContext {
   startRename: (path: string) => void;
   stopRename: () => void;
   rename: (node: FolderNode, name: string) => Promise<void>;
-  askRemove: (target: Target) => void;
+  remove: (target: Target) => void;
 }
 
 function TreeContents({ node, depth, ctx }: { node: FolderNode; depth: number; ctx: TreeContext }) {
@@ -400,7 +422,7 @@ function Row({ target, depth, name, tooltip, icon, meta, expanded, selected, dro
             onActivate();
           } else if (e.key === "Delete" || e.key === "Backspace") {
             e.preventDefault();
-            ctx.askRemove(target);
+            ctx.remove(target);
           } else if (e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey)) {
             e.preventDefault();
             ctx.openMenuAt(target, menuBelow(e.currentTarget));
@@ -441,7 +463,7 @@ function FolderRow({ node, depth, ctx }: { node: FolderNode; depth: number; ctx:
   const target: Target = { type: "folder", node };
 
   return (
-    <li>
+    <li data-folder={node.path}>
       {ctx.renaming === node.path ? (
         <RenameRow node={node} depth={depth} ctx={ctx} />
       ) : (
@@ -473,6 +495,11 @@ function FolderRow({ node, depth, ctx }: { node: FolderNode; depth: number; ctx:
       )}
       {expanded && (
         <ul className="tree-children">
+          {node.folders.length === 0 && node.docs.length === 0 && (
+            <li className="folder-empty" style={indent(depth + 2)}>
+              {t("folder.empty")}
+            </li>
+          )}
           <TreeContents node={node} depth={depth + 1} ctx={ctx} />
         </ul>
       )}

@@ -62,12 +62,29 @@ export interface Hit {
 
 export type Source = Hit & { n: number };
 
+/** One deletion: everything that was deleted together and can be restored together. */
+export interface TrashItem {
+  id: number;
+  kind: "document" | "folder" | "conversation" | "conversations";
+  /** Empty for "conversations" (all of them at once). */
+  name: string;
+  /** Where it was; "" = top level. */
+  folder: string;
+  deleted_at: string;
+  documents: number;
+  conversations: number;
+  size: number;
+  file_kind: Kind | null;
+}
+
 export interface AppStatus {
   version: string;
   documents: number;
   chunks: number;
   /** Documents queued or being read (not pictures). */
   busy: boolean;
+  /** Items in the trash. */
+  trash: number;
   pictures?: PictureProgress;
 }
 

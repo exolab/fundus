@@ -10,8 +10,8 @@ const conv = (id: number, title: string): ConversationSummary => ({
 function setup(list: ConversationSummary[]) {
   const api = {
     conversations: vi.fn(async (q: string) => (q ? list.filter((c) => c.title.includes(q)) : list)),
-    deleteConversation: vi.fn(async () => undefined),
-    deleteAllConversations: vi.fn(async () => undefined),
+    deleteConversation: vi.fn(async () => ({ trash_id: 7 })),
+    deleteAllConversations: vi.fn(async () => ({ trash_id: 8 })),
   };
   const onOpen = vi.fn();
   const onDeleted = vi.fn();
@@ -51,27 +51,22 @@ describe("HistoryView", () => {
     }
   });
 
-  it("deletes one conversation only after confirming", async () => {
+  it("moves one conversation to the trash right away", async () => {
     const { api, onDeleted } = setup([conv(1, "Reifen wechseln"), conv(2, "Ölwechsel")]);
     await screen.findByText("Reifen wechseln");
     fireEvent.click(screen.getByRole("button", { name: "Gespräch „Reifen wechseln“ löschen" }));
-    expect(api.deleteConversation).not.toHaveBeenCalled();
-    expect(screen.getByText(/Dieses Gespräch löschen\?/)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Löschen" }));
     await waitFor(() => expect(api.deleteConversation).toHaveBeenCalledWith(1));
     await waitFor(() => expect(screen.queryByText("Reifen wechseln")).toBeNull());
-    expect(onDeleted).toHaveBeenCalledWith(1);
+    expect(onDeleted).toHaveBeenCalledWith(1, 7, "Reifen wechseln");
   });
 
-  it("deletes all conversations after confirming", async () => {
+  it("moves all conversations to the trash right away", async () => {
     const { api, onDeleted } = setup([conv(1, "Reifen wechseln")]);
     await screen.findByText("Reifen wechseln");
     fireEvent.click(screen.getByRole("button", { name: "Alle Gespräche löschen" }));
-    expect(screen.getByText(/Alle Gespräche löschen\? Das lässt sich nicht/)).toBeInTheDocument();
-    fireEvent.click(screen.getAllByRole("button", { name: "Alle Gespräche löschen" }).at(-1)!);
     await waitFor(() => expect(api.deleteAllConversations).toHaveBeenCalled());
     expect(await screen.findByText(/Noch keine Gespräche/)).toBeInTheDocument();
-    expect(onDeleted).toHaveBeenCalledWith(null);
+    expect(onDeleted).toHaveBeenCalledWith(null, 8, null);
   });
 
   it("explains an empty history", async () => {
