@@ -1,48 +1,8 @@
 """Folders as things of their own, and the trash: undo, restore, empty."""
 
-import pytest
-from fastapi.testclient import TestClient
-
-from fundus import api as api_module
 from fundus.chunk import Chunk
 from fundus.describer import PictureWorker
-from fundus.ingest import Ingestor
-from fundus.keys import MemorySecrets
 from fundus.library import CANDIDATES, Library
-
-
-@pytest.fixture
-def ingestor(library, embedder, fake_ocr, tmp_path):
-    files = tmp_path / "files"
-    files.mkdir()
-    return Ingestor(library, files, embedder, fake_ocr)
-
-
-@pytest.fixture
-def client(library, ingestor, embedder, tmp_path):
-    app = api_module.create_app(
-        library=library,
-        ingestor=ingestor,
-        embedder=embedder,
-        secrets=MemorySecrets(),
-        token="t",
-        allowed_hosts={"testserver"},
-        static_dir=None,
-        scratch_dir=tmp_path / "scratch",
-        open_file=lambda path: None,
-    )
-    return TestClient(app, headers={"X-Fundus-Token": "t"})
-
-
-@pytest.fixture
-def add(ingestor, library):
-    def _add(name, folder="", text=None, read=True):
-        doc, _ = ingestor.submit((text or f"Inhalt von {name}: Radmuttern lösen.").encode(), name, folder)
-        if read:
-            ingestor.process_next()
-        return library.get_document(doc.id)
-
-    return _add
 
 
 def names(library):
@@ -86,7 +46,7 @@ def test_moving_a_folder_takes_empty_subfolders_along_and_merges(library, add):
     library.create_folder("Haus/Auto")
     add("a.txt", "Auto/Golf")
 
-    assert library.move_folder("Auto", "Haus/Auto") == 1
+    assert library.move_folder("Auto", "Haus/Auto").count == 1
 
     assert library.list_folders() == ["Haus", "Haus/Auto", "Haus/Auto/Golf", "Haus/Auto/Leer"]
 
@@ -220,7 +180,7 @@ def test_trashed_documents_do_not_take_up_search_places(library, embedder):
 
 def test_waiting_documents_are_not_read_while_in_the_trash(library, ingestor, add):
     doc = add("a.txt", read=False)
-    trash_id = library.trash_document(doc.id)
+    trash_id = library.trash_document(doc.id).trash_id
 
     assert ingestor.process_next() is False
     assert library.stats()["busy"] is False
@@ -250,7 +210,7 @@ def test_undoing_a_folder_deletion_restores_subfolders_and_places(client, librar
 
 def test_restoring_merges_into_a_folder_created_meanwhile(library, add):
     add("alt.txt", "Auto")
-    trash_id, _ = library.trash_folder("Auto")
+    trash_id = library.trash_folder("Auto").trash_id
     add("neu.txt", "Auto")
 
     library.restore(trash_id)
@@ -260,7 +220,7 @@ def test_restoring_merges_into_a_folder_created_meanwhile(library, add):
 
 def test_restoring_a_document_recreates_its_deleted_folder(library, add):
     doc = add("a.txt", "Auto/Golf")
-    trash_id = library.trash_document(doc.id)
+    trash_id = library.trash_document(doc.id).trash_id
     library.trash_folder("Auto")
 
     library.restore(trash_id)
@@ -270,7 +230,7 @@ def test_restoring_a_document_recreates_its_deleted_folder(library, add):
 
 def test_moving_a_folder_leaves_the_trash_alone(library, add):
     doc = add("a.txt", "Auto")
-    trash_id = library.trash_document(doc.id)
+    trash_id = library.trash_document(doc.id).trash_id
 
     library.move_folder("Auto", "Wagen")
     library.restore(trash_id)
@@ -302,7 +262,7 @@ def test_deleting_all_conversations_is_one_trash_item(client, library, embedder)
 
     [item] = client.get("/api/trash").json()
     assert (item["id"], item["kind"], item["conversations"]) == (trash_id, "conversations", 2)
-    assert client.delete("/api/conversations").json() == {"trash_id": None}
+    assert client.delete("/api/conversations").json() == {"trash_id": None, "undo_id": None}
     client.delete("/api/trash")
     assert library._db().execute("select count(*) from messages").fetchone()[0] == 0
 
@@ -332,7 +292,7 @@ def test_pictures_of_trashed_documents_are_not_sent_to_the_ai(library, ingestor,
         def __call__(self, *args):
             result = super().__call__(*args)
             if len(self.calls) == 1:
-                trash_ids.append(library.trash_document(doc.id))
+                trash_ids.append(library.trash_document(doc.id).trash_id)
             return result
 
     describer = TrashAfterFirst()
@@ -360,7 +320,7 @@ def test_stopped_picture_descriptions_stay_stopped_after_a_restore(library, inge
     class StopThenTrash(FakeDescriber):
         def __call__(self, *args):
             library.skip_pictures([doc.id])
-            trash_ids.append(library.trash_document(doc.id))
+            trash_ids.append(library.trash_document(doc.id).trash_id)
             return super().__call__(*args)
 
     worker = PictureWorker(library, ingestor, embedder, StopThenTrash())

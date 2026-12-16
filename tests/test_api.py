@@ -687,9 +687,7 @@ def test_documents_and_folders_can_be_moved_and_renamed(client):
         f"/api/documents/{doc_c['id']}", json={"folder": "Auto/../Belege"}
     )  # ".." is dropped
     assert moved.json()["folder"] == "Auto/Belege"
-    assert client.post("/api/folders/move", json={"path": "Auto", "to": "Fahrzeuge/VW"}).json() == {
-        "moved": 3
-    }
+    assert client.post("/api/folders/move", json={"path": "Auto", "to": "Fahrzeuge/VW"}).json()["moved"] == 3
     assert folders_of(client) == {
         "a.txt": "Fahrzeuge/VW",
         "b.txt": "Fahrzeuge/VW/Golf",

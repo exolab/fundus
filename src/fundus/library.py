@@ -13,6 +13,8 @@ import sqlite_vec
 
 from .trash import SCHEMA as FOLDERS_AND_TRASH_SCHEMA
 from .trash import FoldersAndTrash
+from .undo import SCHEMA as UNDO_SCHEMA
+from .undo import UndoSteps
 
 RRF_K = 60
 CANDIDATES = 50
@@ -223,7 +225,7 @@ def make_snippet(text: str, terms: list[str], width: int = 300) -> str:
     return ("…" if start > 0 else "") + text[start:end].strip() + ("…" if end < len(text) else "")
 
 
-class Library(FoldersAndTrash):
+class Library(FoldersAndTrash, UndoSteps):
     def __init__(self, db_path: Path, embedder_name: str, dim: int):
         self.db_path = db_path
         self.embedder_name = embedder_name
@@ -233,7 +235,7 @@ class Library(FoldersAndTrash):
         self._connections_lock = threading.Lock()
         self._write_lock = threading.Lock()
         db = self._db()
-        db.executescript(SCHEMA + FOLDERS_AND_TRASH_SCHEMA)
+        db.executescript(SCHEMA + FOLDERS_AND_TRASH_SCHEMA + UNDO_SCHEMA)
         self._migrate()
         self._ensure_vector_index()
 

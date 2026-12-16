@@ -3,7 +3,12 @@
 from pathlib import Path
 
 import pytest
+from fastapi.testclient import TestClient
 from PIL import Image, ImageDraw, ImageFont
+
+from fundus import api as api_module
+from fundus.ingest import Ingestor
+from fundus.keys import MemorySecrets
 
 
 def render_text_image(lines: list[str], size=(1400, 500)) -> Image.Image:
@@ -173,3 +178,40 @@ def library(tmp_path, embedder):
     lib = Library(tmp_path / "fundus.db", embedder_name=embedder.name, dim=embedder.dim)
     yield lib
     lib.close()
+
+
+# The app around a library. test_api and test_describer have their own, more detailed versions.
+
+
+@pytest.fixture
+def ingestor(library, embedder, fake_ocr, tmp_path):
+    files = tmp_path / "files"
+    files.mkdir()
+    return Ingestor(library, files, embedder, fake_ocr)
+
+
+@pytest.fixture
+def client(library, ingestor, embedder, tmp_path):
+    app = api_module.create_app(
+        library=library,
+        ingestor=ingestor,
+        embedder=embedder,
+        secrets=MemorySecrets(),
+        token="t",
+        allowed_hosts={"testserver"},
+        static_dir=None,
+        scratch_dir=tmp_path / "scratch",
+        open_file=lambda path: None,
+    )
+    return TestClient(app, headers={"X-Fundus-Token": "t"})
+
+
+@pytest.fixture
+def add(ingestor, library):
+    def _add(name, folder="", text=None, read=True):
+        doc, _ = ingestor.submit((text or f"Inhalt von {name}: Radmuttern lösen.").encode(), name, folder)
+        if read:
+            ingestor.process_next()
+        return library.get_document(doc.id)
+
+    return _add

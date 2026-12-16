@@ -100,7 +100,7 @@ def test_delete_removes_stored_file(ingestor, library, make_pdf, tmp_path):
     doc, _ = ingestor.submit(make_pdf(["Text genug für eine Seite."]).read_bytes(), "a.pdf")
     ingestor.process_next()
 
-    ingestor.purge(library.trash_document(doc.id))
+    ingestor.purge(library.trash_document(doc.id).trash_id)
 
     assert library.get_document(doc.id) is None
     assert not (tmp_path / "files" / doc.stored_name).exists()

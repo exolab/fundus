@@ -113,10 +113,9 @@ class Ingestor:
         self._wake.set()
         return self.library.get_document(doc_id)
 
-    def restore(self, trash_id: int) -> bool:
-        restored = self.library.restore(trash_id)
-        self._wake.set()  # it may contain documents that were still waiting
-        return restored
+    def wake(self):
+        """Look for waiting documents now, e.g. after some came back from the trash."""
+        self._wake.set()
 
     def purge(self, trash_id: int | None = None) -> tuple[int, list[Document]]:
         """Delete one trash item, or everything in the trash, including the stored files."""

@@ -77,6 +77,10 @@ class DocumentUpdate(BaseModel):
     folder: str = Field(max_length=2000)
 
 
+class UndoRequest(BaseModel):
+    id: int | None = None  # None = the latest change
+
+
 class FolderPath(BaseModel):
     path: str = Field(max_length=4000)
 
@@ -235,9 +239,12 @@ def create_app(
 
     @app.post("/api/documents")
     async def upload(
-        files: Annotated[list[UploadFile], File()], paths: Annotated[list[str] | None, Form()] = None
+        files: Annotated[list[UploadFile], File()],
+        paths: Annotated[list[str] | None, Form()] = None,
+        batch: Annotated[str | None, Form(max_length=100)] = None,
     ):
         results = []
+        before = library.before_adding()
         for index, upload_file in enumerate(files):
             filename = Path(upload_file.filename or "unnamed").name
             relative = paths[index] if paths and index < len(paths) else filename
@@ -252,13 +259,15 @@ def create_app(
                 results.extend(await run_in_threadpool(submit_email, data, filename, folder))
             else:
                 results.append(await run_in_threadpool(submit, data, filename, folder))
-        return {"results": results}
+        added = [r["document"]["id"] for r in results if "document" in r and not r.get("duplicate")]
+        return {"results": results, "undo_id": library.record_added(added, before, batch)}
 
     @app.patch("/api/documents/{doc_id}")
     def update_document(doc_id: int, update: DocumentUpdate):
-        if not library.move_document(doc_id, clean_folder(update.folder)):
+        change = library.move_document(doc_id, clean_folder(update.folder))
+        if change is None:
             return JSONResponse({"error": "not found"}, status_code=404)
-        return library.get_document(doc_id).public()
+        return {**library.get_document(doc_id).public(), "undo_id": change.undo_id}
 
     @app.post("/api/documents/{doc_id}/retry")
     def retry(doc_id: int):
@@ -274,9 +283,10 @@ def create_app(
         path = clean_folder(folder.path)
         if not path:
             return JSONResponse({"error": "path required"}, status_code=400)
-        if not library.create_folder(path):
+        change = library.create_folder(path)
+        if change is None:
             return JSONResponse({"error": "exists"}, status_code=409)
-        return JSONResponse({"path": path}, status_code=201)
+        return JSONResponse({"path": path, "undo_id": change.undo_id}, status_code=201)
 
     @app.post("/api/folders/move")
     def move_folder(move: FolderMove):
@@ -284,7 +294,8 @@ def create_app(
         if not source or not target:
             return JSONResponse({"error": "path and to are required"}, status_code=400)
         try:
-            return {"moved": library.move_folder(source, target)}
+            change = library.move_folder(source, target)
+            return {"moved": change.count, "undo_id": change.undo_id}
         except ValueError as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
 
@@ -296,17 +307,38 @@ def create_app(
         trashed = library.trash_folder(folder)
         if trashed is None:
             return JSONResponse({"error": "not found"}, status_code=404)
-        trash_id, documents = trashed
-        return {"trash_id": trash_id, "deleted": documents}
+        return {"trash_id": trashed.trash_id, "undo_id": trashed.undo_id, "deleted": trashed.count}
 
     @app.delete("/api/documents/{doc_id}")
     def delete(doc_id: int):
-        trash_id = library.trash_document(doc_id)
-        if trash_id is None:
+        trashed = library.trash_document(doc_id)
+        if trashed is None:
             return JSONResponse({"error": "not found"}, status_code=404)
-        return {"trash_id": trash_id}
+        return {"trash_id": trashed.trash_id, "undo_id": trashed.undo_id}
 
-    # -- trash -------------------------------------------------------------------------------------
+    # -- undo and trash ----------------------------------------------------------------------------
+
+    def wake_workers():
+        """Documents that came back may still have to be read or have pictures to describe."""
+        ingestor.wake()
+        if pictures_worker is not None:
+            pictures_worker.wake()
+
+    @app.post("/api/undo")
+    def undo(request: UndoRequest):
+        undone = library.undo(request.id)
+        if undone is None:
+            return JSONResponse({"error": "nothing to undo"}, status_code=404)
+        wake_workers()
+        return undone
+
+    @app.post("/api/redo")
+    def redo():
+        redone = library.redo()
+        if redone is None:
+            return JSONResponse({"error": "nothing to redo"}, status_code=404)
+        wake_workers()
+        return redone
 
     @app.get("/api/trash")
     def trash():
@@ -314,10 +346,9 @@ def create_app(
 
     @app.post("/api/trash/{trash_id}/restore")
     def restore(trash_id: int):
-        if not ingestor.restore(trash_id):
+        if not library.restore(trash_id):
             return JSONResponse({"error": "not found"}, status_code=404)
-        if pictures_worker is not None:
-            pictures_worker.wake()
+        wake_workers()
         return Response(status_code=204)
 
     def purge(trash_id: int | None = None) -> int:
@@ -558,14 +589,17 @@ def create_app(
 
     @app.delete("/api/conversations/{conversation_id}")
     def delete_conversation(conversation_id: int):
-        trash_id = library.trash_conversation(conversation_id)
-        if trash_id is None:
+        trashed = library.trash_conversation(conversation_id)
+        if trashed is None:
             return JSONResponse({"error": "not found"}, status_code=404)
-        return {"trash_id": trash_id}
+        return {"trash_id": trashed.trash_id, "undo_id": trashed.undo_id}
 
     @app.delete("/api/conversations")
     def delete_all_conversations():
-        return {"trash_id": library.trash_all_conversations()}
+        trashed = library.trash_all_conversations()
+        if trashed is None:
+            return {"trash_id": None, "undo_id": None}
+        return {"trash_id": trashed.trash_id, "undo_id": trashed.undo_id}
 
     @app.post("/api/conversations/{conversation_id}/export")
     def export(conversation_id: int, request: ExportRequest | None = None):

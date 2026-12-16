@@ -291,10 +291,10 @@ def test_vector_cutoff_keeps_close_meaning_matches_without_keywords(library, emb
 def test_move_document_to_another_folder(library):
     doc = library.add_document("a.pdf", "pdf", sha256="a", size=1, stored_name="a", folder="Alt")
 
-    assert library.move_document(doc.id, "Auto/Golf") is True
+    assert library.move_document(doc.id, "Auto/Golf").count == 1
 
     assert library.get_document(doc.id).folder == "Auto/Golf"
-    assert library.move_document(999, "x") is False
+    assert library.move_document(999, "x") is None
 
 
 def test_move_folder_with_subfolders_but_not_lookalikes(library):
@@ -304,7 +304,7 @@ def test_move_folder_with_subfolders_but_not_lookalikes(library):
             f"{name}.pdf", "pdf", sha256=name, size=1, stored_name=name, folder=folder
         ).id
 
-    assert library.move_folder("Auto", "Ablage/Fahrzeuge") == 2
+    assert library.move_folder("Auto", "Ablage/Fahrzeuge").count == 2
 
     folders = {library.get_document(i).folder for i in ids.values()}
     assert folders == {"Ablage/Fahrzeuge", "Ablage/Fahrzeuge/Golf", "Autos", "Ablage"}
@@ -315,7 +315,7 @@ def test_folder_cannot_move_into_itself(library):
 
     with pytest.raises(ValueError):
         library.move_folder("Auto", "Auto/Golf")
-    assert library.move_folder("Auto", "Auto") == 0
+    assert library.move_folder("Auto", "Auto").count == 0
 
 
 def test_earlier_damaged_verdicts_are_rechecked_once_after_the_update(tmp_path, embedder):
